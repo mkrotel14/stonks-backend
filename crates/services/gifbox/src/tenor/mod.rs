@@ -75,12 +75,22 @@ impl Tenor {
             })
             .map_err(|_| TenorError::HttpError)?;
 
+        let status = response.status();
+
         let text = response.text().await.map_err(|e| {
             revolt_config::capture_error(&e);
             TenorError::HttpError
         })?;
 
-        Ok(Arc::new(serde_json::from_str(&text).unwrap()))
+        if !status.is_success() {
+            tracing::error!(%status, path, "GIF provider rejected the request");
+            return Err(TenorError::HttpError);
+        }
+
+        serde_json::from_str(&text).map(Arc::new).map_err(|error| {
+            revolt_config::capture_error(&error);
+            TenorError::HttpError
+        })
     }
 
     pub async fn search(
