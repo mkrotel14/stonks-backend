@@ -1,4 +1,4 @@
-name: Build custom Stonks API
+name: Build custom Stonks backend
 
 on:
   workflow_dispatch:
@@ -22,12 +22,14 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BASE_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-base:v0.15.3-music
-  API_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-api:v0.15.3-music
+  IMAGE_TAG: v0.15.3-voicefix.1
+  BASE_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-base:v0.15.3-voicefix.1
+  API_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-api:v0.15.3-voicefix.1
+  VOICE_INGRESS_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-voice-ingress:v0.15.3-voicefix.1
 
 jobs:
   publish:
-    name: Build and publish API image
+    name: Build and publish backend images
     runs-on: ubuntu-latest
 
     steps:
@@ -58,7 +60,7 @@ jobs:
           cache-to: type=gha,scope=stonks-backend-base,mode=max
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=v0.15.3-music
+            org.opencontainers.image.version=${{ env.IMAGE_TAG }}
 
       - name: Build and publish API runtime
         uses: docker/build-push-action@v6
@@ -74,4 +76,20 @@ jobs:
           cache-to: type=gha,scope=stonks-api-runtime,mode=max
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=v0.15.3-music
+            org.opencontainers.image.version=${{ env.IMAGE_TAG }}
+
+      - name: Build and publish voice ingress runtime
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: crates/daemons/voice-ingress/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.VOICE_INGRESS_IMAGE }}
+          build-args: |
+            BASE_IMAGE=${{ env.BASE_IMAGE }}
+          cache-from: type=gha,scope=stonks-voice-ingress-runtime
+          cache-to: type=gha,scope=stonks-voice-ingress-runtime,mode=max
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.IMAGE_TAG }}
