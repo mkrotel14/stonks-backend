@@ -1,5 +1,6 @@
 use revolt_config::config;
 use revolt_database::{
+    events::client::EventV1,
     util::{permissions::perms, reference::Reference},
     voice::{
         delete_voice_state, get_channel_node, get_user_voice_channels, get_voice_channel_members,
@@ -91,6 +92,13 @@ pub async fn call(
             };
 
             delete_voice_state(&previous_channel, &user.id).await?;
+            let previous_channel_id = previous_channel.id;
+            EventV1::VoiceChannelLeave {
+                id: previous_channel_id.clone(),
+                user: user.id.clone(),
+            }
+            .p(previous_channel_id)
+            .await;
         }
     } else {
         raise_if_in_voice(&user, &user_voice_channel).await?;

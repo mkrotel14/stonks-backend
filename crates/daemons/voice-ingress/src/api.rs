@@ -348,7 +348,22 @@ pub async fn ingress(
                 server_id: server_id.clone(),
             };
 
-            delete_channel_voice_state(&channel, &[]).await?;
+            // LiveKit can finish a room without delivering every participant_left
+            // webhook. Remove every remaining Redis voice record and explicitly
+            // tell gateway clients to discard those participants, otherwise users
+            // who are not connected to the room keep stale muted entries forever.
+            let remaining_users = get_voice_channel_members(&channel)
+                .await?
+                .unwrap_or_default();
+            delete_channel_voice_state(&channel, &remaining_users).await?;
+            for user in remaining_users {
+                EventV1::VoiceChannelLeave {
+                    id: channel_id.clone(),
+                    user,
+                }
+                .p(channel_id.clone())
+                .await;
+            }
         }
         _ => {}
     };

@@ -226,6 +226,22 @@ pub async fn delete_voice_state(channel: &UserVoiceChannel, user_id: &str) -> Re
         &user_id,
         channel.server_id.as_ref().unwrap_or(&channel.id)
     );
+    let mut conn = get_connection().await?;
+
+    // A delayed webhook from an old LiveKit room must not erase the shared
+    // per-user state belonging to the room the user has since joined.
+    let active_channel: Option<String> = conn.get(&unique_key).await.to_internal_error()?;
+    if active_channel
+        .as_deref()
+        .is_some_and(|active| active != channel.id)
+    {
+        return Pipeline::new()
+            .srem(format!("vc_members:{}", &channel.id), user_id)
+            .srem(format!("vc:{user_id}"), channel)
+            .query_async(&mut conn.into_inner())
+            .await
+            .to_internal_error();
+    }
 
     Pipeline::new()
         .srem(format!("vc_members:{}", &channel.id), user_id)
@@ -238,7 +254,7 @@ pub async fn delete_voice_state(channel: &UserVoiceChannel, user_id: &str) -> Re
             format!("camera:{unique_key}"),
             unique_key.clone(),
         ])
-        .query_async(&mut get_connection().await?.into_inner())
+        .query_async(&mut conn.into_inner())
         .await
         .to_internal_error()
 }
@@ -247,29 +263,20 @@ pub async fn delete_channel_voice_state(
     channel: &UserVoiceChannel,
     user_ids: &[String],
 ) -> Result<()> {
-    let parent_id = channel.server_id.as_ref().unwrap_or(&channel.id);
+    Pipeline::new()
+        .del(format!("vc_members:{}", &channel.id))
+        .del(format!("node:{}", &channel.id))
+        .query_async::<_, ()>(&mut get_connection().await?.into_inner())
+        .await
+        .to_internal_error()?;
 
-    let mut pipeline = Pipeline::new();
-    pipeline.del(format!("vc_members:{}", &channel.id));
-    pipeline.del(format!("node:{}", &channel.id));
-
+    // Clean each user through the guarded path so a delayed room_finished
+    // webhook cannot erase a newer session in another channel.
     for user_id in user_ids {
-        let unique_key = format!("{user_id}:{parent_id}");
-
-        pipeline.srem(format!("vc:{user_id}"), channel).del(&[
-            format!("joined_at:{unique_key}"),
-            format!("is_publishing:{unique_key}"),
-            format!("is_receiving:{unique_key}"),
-            format!("screensharing:{unique_key}"),
-            format!("camera:{unique_key}"),
-            unique_key.clone(),
-        ]);
+        delete_voice_state(channel, user_id).await?;
     }
 
-    pipeline
-        .query_async(&mut get_connection().await?.into_inner())
-        .await
-        .to_internal_error()
+    Ok(())
 }
 
 pub async fn update_voice_state_tracks(
@@ -357,9 +364,17 @@ pub async fn get_voice_state(
         channel.server_id.as_ref().unwrap_or(&channel.id)
     );
 
-    let (joined_at, is_publishing, is_receiving, screensharing, camera) = get_connection()
+    let (active_channel, joined_at, is_publishing, is_receiving, screensharing, camera): (
+        Option<String>,
+        Option<i64>,
+        Option<bool>,
+        Option<bool>,
+        Option<bool>,
+        Option<bool>,
+    ) = get_connection()
         .await?
         .mget(&[
+            unique_key.clone(),
             format!("joined_at:{unique_key}"),
             format!("is_publishing:{unique_key}"),
             format!("is_receiving:{unique_key}"),
@@ -370,6 +385,7 @@ pub async fn get_voice_state(
         .to_internal_error()?;
 
     match (
+        active_channel,
         joined_at,
         is_publishing,
         is_receiving,
@@ -377,12 +393,13 @@ pub async fn get_voice_state(
         camera,
     ) {
         (
+            Some(active_channel),
             Some(joined_at),
             Some(is_publishing),
             Some(is_receiving),
             Some(screensharing),
             Some(camera),
-        ) => Ok(Some(v0::UserVoiceState {
+        ) if active_channel == channel.id => Ok(Some(v0::UserVoiceState {
             joined_at: Timestamp::UNIX_EPOCH
                 .checked_add(Duration::milliseconds(joined_at))
                 .unwrap(),
