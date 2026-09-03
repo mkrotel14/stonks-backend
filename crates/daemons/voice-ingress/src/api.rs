@@ -7,8 +7,8 @@ use revolt_database::{
     voice::{
         create_voice_state, delete_channel_voice_state, delete_voice_state,
         get_call_notification_recipients, get_user_moved_from_voice, get_user_moved_to_voice,
-        get_voice_channel_members, set_channel_call_started_system_message,
-        take_channel_call_started_system_message, update_voice_state_tracks, RoomMetadata,
+        get_voice_channel_members, take_channel_call_started_system_message,
+        try_set_channel_call_started_system_message, update_voice_state_tracks, RoomMetadata,
         UserVoiceChannel, VoiceClient,
     },
     Channel, Database, PartialMessage, SystemMessage, AMQP,
@@ -128,8 +128,21 @@ pub async fn ingress(
 
                 call_started_message.id = message_id;
 
-                set_channel_call_started_system_message(channel_id, &call_started_message.id)
-                    .await?;
+                if !try_set_channel_call_started_system_message(
+                    channel_id,
+                    &call_started_message.id,
+                )
+                .await?
+                {
+                    // Webhooks are delivered at least once.  Voice state has
+                    // already been refreshed above; suppress only the duplicate
+                    // call-start message and DM ringing notification.
+                    log::info!(
+                        "ignored duplicate call-start webhook for channel {}",
+                        channel_id
+                    );
+                    return Ok(EmptyResponse);
+                }
 
                 call_started_message
                     .send(

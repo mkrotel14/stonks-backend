@@ -10,7 +10,10 @@ use iso8601_timestamp::{Duration, Timestamp};
 use livekit_protocol::ParticipantPermission;
 use redis_kiss::{
     get_connection as _get_connection,
-    redis::{FromRedisValue, Pipeline, RedisError, RedisWrite, ToRedisArgs, Value},
+    redis::{
+        ExistenceCheck, FromRedisValue, Pipeline, RedisError, RedisWrite, SetOptions, ToRedisArgs,
+        Value,
+    },
     AsyncCommands, Conn,
 };
 use revolt_config::FeaturesLimits;
@@ -571,15 +574,26 @@ pub async fn sync_user_voice_permissions(
     Ok(())
 }
 
-pub async fn set_channel_call_started_system_message(
+/// Atomically records the one system message that represents the current call.
+///
+/// LiveKit webhooks are at-least-once delivered, so two identical
+/// `participant_joined` events may arrive concurrently.  `SET NX` makes the
+/// call-start transition idempotent before either handler can publish a message.
+pub async fn try_set_channel_call_started_system_message(
     channel_id: &str,
     message_id: &str,
-) -> Result<()> {
-    get_connection()
+) -> Result<bool> {
+    let result: Option<String> = get_connection()
         .await?
-        .set(format!("call_started_message:{channel_id}"), message_id)
+        .set_options(
+            format!("call_started_message:{channel_id}"),
+            message_id,
+            SetOptions::default().conditional_set(ExistenceCheck::NX),
+        )
         .await
-        .to_internal_error()
+        .to_internal_error()?;
+
+    Ok(result.is_some())
 }
 
 pub async fn take_channel_call_started_system_message(channel_id: &str) -> Result<Option<String>> {
