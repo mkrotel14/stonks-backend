@@ -61,6 +61,15 @@ pub async fn ingress(
         None
     };
 
+    // Keep a production-safe audit trail for the delivery path. The complete
+    // webhook body remains debug-only because it contains signed metadata.
+    log::info!(
+        "voice webhook accepted: event={} room={} participant={}",
+        event.event,
+        channel_id.map(String::as_str).unwrap_or("<none>"),
+        user_id.map(String::as_str).unwrap_or("<none>"),
+    );
+
     match event.event.as_str() {
         // User joined a channel
         "participant_joined" => {
