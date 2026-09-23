@@ -98,6 +98,7 @@ serde_json = "1.0.79"
 rmp-serde = "1.0.0"
 serde = { version = "1", features = ["derive"] }
 strum_macros = "0.26.4"
+erltf_serde = "0.16.0"
 
 # MongoDB
 bson = { version = "2.1.0" }
@@ -193,13 +194,13 @@ futures-lite = "2.6.1"
 vergen = "7.5.0"
 
 # Local packages
-revolt-coalesced = { version = "0.15.3", path = "crates/core/coalesced" }
-revolt-config = { version = "0.15.3", path = "crates/core/config" }
-revolt-database = { version = "0.15.3", path = "crates/core/database" }
-revolt-files = { version = "0.15.3", path = "crates/core/files" }
-revolt-models = { version = "0.15.3", path = "crates/core/models" }
-revolt-parser = { version = "0.15.3", path = "crates/core/parser" }
-revolt-permissions = { version = "0.15.3", path = "crates/core/permissions" }
-revolt-presence = { version = "0.15.3", path = "crates/core/presence" }
-revolt-ratelimits = { version = "0.15.3", path = "crates/core/ratelimits" }
-revolt-result = { version = "0.15.3", path = "crates/core/result" }
+revolt-coalesced = { version = "0.15.5", path = "crates/core/coalesced" }
+revolt-config = { version = "0.15.5", path = "crates/core/config" }
+revolt-database = { version = "0.15.5", path = "crates/core/database" }
+revolt-files = { version = "0.15.5", path = "crates/core/files" }
+revolt-models = { version = "0.15.5", path = "crates/core/models" }
+revolt-parser = { version = "0.15.5", path = "crates/core/parser" }
+revolt-permissions = { version = "0.15.5", path = "crates/core/permissions" }
+revolt-presence = { version = "0.15.5", path = "crates/core/presence" }
+revolt-ratelimits = { version = "0.15.5", path = "crates/core/ratelimits" }
+revolt-result = { version = "0.15.5", path = "crates/core/result" }

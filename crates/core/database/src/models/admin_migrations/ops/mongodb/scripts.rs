@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 53; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 55; // MUST BE +1 to last migration
 
 pub async fn migrate_database(db: &MongoDb) {
     let migrations = db.col::<Document>("migrations");
@@ -1090,6 +1090,9 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
                     server,
                     creator,
                     channel,
+                    max_uses: None,
+                    uses: 0,
+                    expires: None,
                 },
                 OldInvite::Group {
                     code,
@@ -1099,6 +1102,9 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
                     code,
                     creator,
                     channel,
+                    max_uses: None,
+                    uses: 0,
+                    expires: None,
                 },
             })
             .collect::<Vec<Invite>>();
@@ -1560,6 +1566,40 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
             info!("Skipping migration [revision 52 / 20-08-2026]: Discover endpoints");
         }
     }
+
+    if revision <= 53 {
+        info!(
+            "Running migration [revision 53 / 30-08-2026]: [FIX] clean bad last_channel_id values"
+        );
+        db.db()
+            .collection::<Document>("channels")
+            .update_many(
+                doc! {"last_message_id": {"$regex": "\""}},
+                vec![
+                    doc! {"$set": {"last_message_id": {"$trim": {"input": "$last_message_id", "chars": "\""}}}},
+                ],
+            )
+            .await
+            .expect("Failed to clean up channels");
+    }
+
+    if revision <= 54 {
+        info!("Running migration [revision 54 / 14-09-2026]: Add UseExternalEmojis to default permissions");
+
+        db.col::<Document>("servers")
+            .update_many(
+                doc! {},
+                doc! {
+                "$bit": {
+                    "default_permissions": {
+                        "or": ChannelPermission::UseExternalEmojis as i64
+                    },
+                },
+            },
+            )
+            .await
+            .expect("Failed to update default_permissions");
+    };
 
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)

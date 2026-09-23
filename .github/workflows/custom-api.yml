@@ -22,10 +22,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  IMAGE_TAG: v0.15.3-voicefix.3
-  BASE_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-base:v0.15.3-voicefix.3
-  API_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-api:v0.15.3-voicefix.3
-  VOICE_INGRESS_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-voice-ingress:v0.15.3-voicefix.3
+  IMAGE_TAG: v0.15.5-stonks.1
+  BASE_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-base:v0.15.5-stonks.1
+  API_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-api:v0.15.5-stonks.1
+  VOICE_INGRESS_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-voice-ingress:v0.15.5-stonks.1
 
 jobs:
   publish:
@@ -61,6 +61,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ env.IMAGE_TAG }}
+            org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Build and publish API runtime
         uses: docker/build-push-action@v6
@@ -77,6 +78,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ env.IMAGE_TAG }}
+            org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Build and publish voice ingress runtime
         uses: docker/build-push-action@v6
@@ -93,3 +95,4 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ env.IMAGE_TAG }}
+            org.opencontainers.image.revision=${{ github.sha }}

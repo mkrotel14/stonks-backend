@@ -1,25 +1,62 @@
 use livekit_api::{access_token::TokenVerifier, webhooks::WebhookReceiver};
 use livekit_protocol::TrackType;
 use revolt_database::{
+    AMQP, Channel, Database, PartialMessage, SystemMessage,
     events::client::EventV1,
     iso8601_timestamp::{Duration, Timestamp},
     util::reference::Reference,
     voice::{
-        create_voice_state, delete_channel_voice_state, delete_voice_state,
-        get_call_notification_recipients, get_user_moved_from_voice, get_user_moved_to_voice,
-        get_voice_channel_members, take_channel_call_started_system_message,
-        try_set_channel_call_started_system_message, update_voice_state_tracks, RoomMetadata,
-        UserVoiceChannel, VoiceClient,
+        RoomMetadata, UserVoiceChannel, VoiceClient, create_voice_state,
+        delete_channel_voice_state, delete_voice_state, get_call_notification_recipients,
+        get_user_moved_from_voice, get_user_moved_to_voice, get_voice_channel_members,
+        take_channel_call_started_system_message, try_set_channel_call_started_system_message,
+        update_voice_state_tracks,
     },
-    Channel, Database, PartialMessage, SystemMessage, AMQP,
 };
 use revolt_models::v0;
 use revolt_result::{Result, ToRevoltError};
-use rocket::{post, State};
+use rocket::{State, post};
 use rocket_empty::EmptyResponse;
 use ulid::Ulid;
 
 use crate::guard::AuthHeader;
+
+async fn finish_call_started_message(db: &Database, channel_id: &str) -> Result<()> {
+    let Some(system_message_id) = take_channel_call_started_system_message(channel_id).await?
+    else {
+        return Ok(());
+    };
+
+    // The call-start message may have been deleted independently of the room.
+    let Ok(mut message) = Reference::from_unchecked(&system_message_id)
+        .as_message(db)
+        .await
+    else {
+        return Ok(());
+    };
+
+    if let Some(SystemMessage::CallStarted { finished_at, .. }) = &mut message.system {
+        *finished_at = Some(Timestamp::now_utc());
+
+        message
+            .update(
+                db,
+                PartialMessage {
+                    system: message.system.clone(),
+                    ..Default::default()
+                },
+                Vec::new(),
+            )
+            .await?;
+    } else {
+        log::error!(
+            "Broken State: Call started message ID ({}) does not contain a CallStarted system message.",
+            &message.id
+        );
+    }
+
+    Ok(())
+}
 
 #[post("/<node>", data = "<body>")]
 pub async fn ingress(
@@ -144,7 +181,7 @@ pub async fn ingress(
                     return Ok(EmptyResponse);
                 }
 
-                call_started_message
+                if let Err(error) = call_started_message
                     .send(
                         db,
                         Some(amqp),
@@ -157,7 +194,23 @@ pub async fn ingress(
                         &channel,
                         false,
                     )
-                    .await?;
+                    .await
+                {
+                    // The reservation is created before publishing to make duplicate
+                    // webhooks idempotent. Release it when publication fails so the
+                    // next valid webhook can start the call normally.
+                    if let Err(cleanup_error) =
+                        take_channel_call_started_system_message(channel_id).await
+                    {
+                        log::error!(
+                            "failed to release call-start reservation for channel {}: {}",
+                            channel_id,
+                            cleanup_error
+                        );
+                    }
+
+                    return Err(error);
+                }
 
                 if let Channel::DirectMessage { recipients, .. }
                 | Channel::Group { recipients, .. } = channel
@@ -181,16 +234,14 @@ pub async fn ingress(
                                 .collect()
                         };
 
-                        for recipient in call_recipients {
-                            EventV1::VoiceCallUpdate {
-                                initiator_id: user.id.clone(),
-                                channel_id: channel_id.clone(),
-                                started_at: Some(joined_at),
-                                ended: false,
-                            }
-                            .private(recipient)
-                            .await
+                        EventV1::VoiceCallUpdate {
+                            initiator_id: user.id.clone(),
+                            channel_id: channel_id.clone(),
+                            started_at: Some(joined_at),
+                            ended: false,
                         }
+                        .p_broadcast(call_recipients)
+                        .await
                     }
 
                     if let Err(e) = amqp
@@ -261,34 +312,7 @@ pub async fn ingress(
                     }
                 }
 
-                if let Some(system_message_id) =
-                    take_channel_call_started_system_message(channel_id).await?
-                {
-                    // Could have been deleted
-                    if let Ok(mut message) = Reference::from_unchecked(&system_message_id)
-                        .as_message(db)
-                        .await
-                    {
-                        if let Some(SystemMessage::CallStarted { finished_at, .. }) =
-                            &mut message.system
-                        {
-                            *finished_at = Some(Timestamp::now_utc());
-
-                            message
-                                .update(
-                                    db,
-                                    PartialMessage {
-                                        system: message.system.clone(),
-                                        ..Default::default()
-                                    },
-                                    Vec::new(),
-                                )
-                                .await?;
-                        } else {
-                            log::error!("Broken State: Call started message ID ({}) does not contain a CallStarted system message.", &message.id)
-                        }
-                    };
-                };
+                finish_call_started_message(db.inner(), channel_id).await?;
             }
         }
         // Audio/video track was started/stopped/unmuted/muted
@@ -337,7 +361,9 @@ pub async fn ingress(
                 };
 
                 if disconnect {
-                    log::debug!("Removing user {user_id} from channel {channel_id} {event:?} due to forbidden track.");
+                    log::debug!(
+                        "Removing user {user_id} from channel {channel_id} {event:?} due to forbidden track."
+                    );
 
                     let _ = voice_client.remove_user(node, user_id, channel_id).await;
                     delete_voice_state(&channel, user_id).await?;
@@ -378,6 +404,8 @@ pub async fn ingress(
                 .await?
                 .unwrap_or_default();
             delete_channel_voice_state(&channel, &remaining_users).await?;
+            finish_call_started_message(db.inner(), channel_id).await?;
+
             for user in remaining_users {
                 EventV1::VoiceChannelLeave {
                     id: channel_id.clone(),
