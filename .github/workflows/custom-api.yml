@@ -22,10 +22,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  IMAGE_TAG: v0.15.5-stonks.1
-  BASE_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-base:v0.15.5-stonks.1
-  API_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-api:v0.15.5-stonks.1
-  VOICE_INGRESS_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-voice-ingress:v0.15.5-stonks.1
+  IMAGE_TAG: v3.3.0
+  BASE_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-base:v3.3.0
+  API_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-api:v3.3.0
+  VOICE_INGRESS_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-voice-ingress:v3.3.0
 
 jobs:
   publish:
