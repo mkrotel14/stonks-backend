@@ -62,7 +62,7 @@ jobs:
       # Build the image
       - name: Build base image
         if: needs.changes.outputs.docker == 'true'
-        uses: docker/build-push-action@v4
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: false
@@ -108,7 +108,7 @@ jobs:
 
       # Build the image
       - name: Build base image
-        uses: docker/build-push-action@v4
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
@@ -126,7 +126,7 @@ jobs:
             ghcr.io/stoatchat/api
           flavor: latest=${{ steps.release.outputs.latest }}
       - name: Publish
-        uses: docker/build-push-action@v4
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
@@ -146,7 +146,7 @@ jobs:
             ghcr.io/stoatchat/events
           flavor: latest=${{ steps.release.outputs.latest }}
       - name: Publish
-        uses: docker/build-push-action@v4
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
@@ -166,7 +166,7 @@ jobs:
             ghcr.io/stoatchat/file-server
           flavor: latest=${{ steps.release.outputs.latest }}
       - name: Publish
-        uses: docker/build-push-action@v4
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
@@ -186,7 +186,7 @@ jobs:
             ghcr.io/stoatchat/proxy
           flavor: latest=${{ steps.release.outputs.latest }}
       - name: Publish
-        uses: docker/build-push-action@v4
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
@@ -206,7 +206,7 @@ jobs:
             ghcr.io/stoatchat/gifbox
           flavor: latest=${{ steps.release.outputs.latest }}
       - name: Publish
-        uses: docker/build-push-action@v4
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
@@ -226,7 +226,7 @@ jobs:
             ghcr.io/stoatchat/crond
           flavor: latest=${{ steps.release.outputs.latest }}
       - name: Publish
-        uses: docker/build-push-action@v4
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
@@ -246,7 +246,7 @@ jobs:
             ghcr.io/stoatchat/pushd
           flavor: latest=${{ steps.release.outputs.latest }}
       - name: Publish
-        uses: docker/build-push-action@v4
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
@@ -266,7 +266,7 @@ jobs:
             ghcr.io/stoatchat/voice-ingress
           flavor: latest=${{ steps.release.outputs.latest }}
       - name: Publish
-        uses: docker/build-push-action@v4
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
