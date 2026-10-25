@@ -1,11 +1,17 @@
 # DO NOT EDIT DIRECTLY IN REPOSITORY
 # Managed in Terraform templates
 
+# Stonks fork note (2026-10-24): the schedule was removed because this workflow
+# requires upstream Stoat's release-app secrets, which this fork does not have;
+# every scheduled run failed in ~10s, 96 times a day, burning the private-repo
+# GitHub Actions free quota (~2,900 min/month vs the 2,000 included). Manual
+# runs via workflow_dispatch remain available. Dependency updates are handled
+# by Dependabot (.github/dependabot.yml), which does not consume Actions
+# minutes.
+
 name: Renovate
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0/15 * * * *'
 jobs:
   renovate:
     runs-on: ubuntu-latest
