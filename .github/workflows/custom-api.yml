@@ -47,7 +47,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and publish patched backend base
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile.useCurrentArch
@@ -64,7 +64,7 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Build and publish API runtime
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: crates/delta/Dockerfile
@@ -81,7 +81,7 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Build and publish voice ingress runtime
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: crates/daemons/voice-ingress/Dockerfile
