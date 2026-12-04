@@ -79,6 +79,15 @@ auto_derived_partial!(
         pub relationship: RelationshipStatus,
         /// Whether this user is currently online
         pub online: bool,
+        /// Whether all of this online user's active sessions are mobile.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "crate::if_false")
+        )]
+        pub mobile_online: bool,
+        /// Whether all connected sessions are idle, when live presence is visible.
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub auto_away: Option<bool>,
     },
     "PartialUser"
 );

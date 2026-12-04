@@ -7,34 +7,35 @@ on:
       - main
     paths:
       - ".github/workflows/custom-api.yml"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "Dockerfile.useCurrentArch"
-      - "crates/**"
-      - "scripts/build-image-layer.sh"
 
 permissions:
   contents: read
   packages: write
 
 concurrency:
-  group: custom-stonks-api-${{ github.ref }}
-  cancel-in-progress: true
+  group: custom-stonks-backend-release
+  cancel-in-progress: false
 
 env:
-  IMAGE_TAG: v4.0.0
-  BASE_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-base:v4.0.0
-  API_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-api:v4.0.0
-  VOICE_INGRESS_IMAGE: ghcr.io/${{ github.repository_owner }}/stonks-voice-ingress:v4.0.0
+  IMAGE_TAG: v4.0.1
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/stonks
 
 jobs:
-  publish:
-    name: Build and publish backend images
+  base:
+    name: Build and publish Stonks base
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-
+    timeout-minutes: 120
+    outputs:
+      digest: ${{ steps.build.outputs.digest || steps.existing.outputs.digest }}
+    env:
+      PACKAGE: stonks-base
     steps:
-      - name: Check out source
+      - name: Check out release revision
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -46,14 +47,22 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Check for an existing release tag
+        id: existing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: sh scripts/check-stonks-image-tag.sh "$PACKAGE" "$IMAGE_TAG"
+
       - name: Build and publish patched backend base
+        id: build
+        if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile.useCurrentArch
           platforms: linux/amd64
           push: true
-          tags: ${{ env.BASE_IMAGE }}
+          tags: ${{ env.IMAGE_PREFIX }}-base:${{ env.IMAGE_TAG }}
           build-args: |
             CARGO_BUILD_JOBS=2
           cache-from: type=gha,scope=stonks-backend-base
@@ -63,36 +72,88 @@ jobs:
             org.opencontainers.image.version=${{ env.IMAGE_TAG }}
             org.opencontainers.image.revision=${{ github.sha }}
 
-      - name: Build and publish API runtime
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: crates/delta/Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: ${{ env.API_IMAGE }}
-          build-args: |
-            BASE_IMAGE=${{ env.BASE_IMAGE }}
-          cache-from: type=gha,scope=stonks-api-runtime
-          cache-to: type=gha,scope=stonks-api-runtime,mode=max
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ env.IMAGE_TAG }}
-            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Record base image digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest || steps.existing.outputs.digest }}
+        run: |
+          test -n "$DIGEST"
+          printf 'Revision: `%s`\n\n- `%s-base:%s@%s`\n' "$GITHUB_SHA" "$IMAGE_PREFIX" "$IMAGE_TAG" "$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Build and publish voice ingress runtime
+  runtime:
+    name: Build and publish Stonks ${{ matrix.image }}
+    needs: base
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            dockerfile: crates/delta/Dockerfile
+          - image: events
+            dockerfile: crates/bonfire/Dockerfile
+          - image: voice-ingress
+            dockerfile: crates/daemons/voice-ingress/Dockerfile
+          - image: crond
+            dockerfile: crates/daemons/crond/Dockerfile
+          - image: pushd
+            dockerfile: crates/daemons/pushd/Dockerfile
+          - image: autumn
+            dockerfile: crates/services/autumn/Dockerfile
+          - image: january
+            dockerfile: crates/services/january/Dockerfile
+          - image: gifbox
+            dockerfile: crates/services/gifbox/Dockerfile
+    env:
+      PACKAGE: stonks-${{ matrix.image }}
+      BASE_DIGEST: ${{ needs.base.outputs.digest }}
+    steps:
+      - name: Check out release revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check for an existing release tag
+        id: existing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: sh scripts/check-stonks-image-tag.sh "$PACKAGE" "$IMAGE_TAG" "$BASE_DIGEST"
+
+      - name: Build and publish runtime
+        id: build
+        if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: crates/daemons/voice-ingress/Dockerfile
+          file: ${{ matrix.dockerfile }}
           platforms: linux/amd64
           push: true
-          tags: ${{ env.VOICE_INGRESS_IMAGE }}
+          tags: ${{ env.IMAGE_PREFIX }}-${{ matrix.image }}:${{ env.IMAGE_TAG }}
           build-args: |
-            BASE_IMAGE=${{ env.BASE_IMAGE }}
-          cache-from: type=gha,scope=stonks-voice-ingress-runtime
-          cache-to: type=gha,scope=stonks-voice-ingress-runtime,mode=max
+            BASE_IMAGE=${{ env.IMAGE_PREFIX }}-base@${{ env.BASE_DIGEST }}
+          cache-from: type=gha,scope=stonks-${{ matrix.image }}-runtime
+          cache-to: type=gha,scope=stonks-${{ matrix.image }}-runtime,mode=max
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ env.IMAGE_TAG }}
             org.opencontainers.image.revision=${{ github.sha }}
+            io.stonks.builder.digest=${{ env.BASE_DIGEST }}
+
+      - name: Record runtime image digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest || steps.existing.outputs.digest }}
+          RUNTIME: ${{ matrix.image }}
+        run: |
+          test -n "$DIGEST"
+          printf 'Revision: `%s`\n\n- `%s-%s:%s@%s`\n' "$GITHUB_SHA" "$IMAGE_PREFIX" "$RUNTIME" "$IMAGE_TAG" "$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"

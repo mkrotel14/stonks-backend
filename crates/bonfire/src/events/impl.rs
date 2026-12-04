@@ -1,16 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
 use futures::future::join_all;
-use redis_kiss::AsyncCommands;
 use revolt_database::{
+    Channel, Database, Member, MemberCompositeKey, Relationship, RelationshipStatus,
     events::client::{EventV1, ReadyPayloadFields},
     util::permissions::DatabasePermissionQuery,
-    voice::{get_channel_voice_state, UserVoiceChannel},
-    Channel, Database, Member, MemberCompositeKey, Presence, RelationshipStatus,
+    voice::{UserVoiceChannel, get_channel_voice_state},
 };
 use revolt_models::v0;
-use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
-use revolt_presence::filter_online;
+use revolt_permissions::{ChannelPermission, calculate_channel_permissions};
+use revolt_presence::get_presences;
 use revolt_result::Result;
 
 use super::state::{Cache, State};
@@ -203,18 +202,10 @@ impl State {
             None
         };
 
-        // Fetch presence data for known users.
-        let online_ids = filter_online(&user_ids.iter().cloned().collect::<Vec<String>>()).await;
-
-        // Fetch user data.
-        let users = db
-            .fetch_users(
-                &user_ids
-                    .into_iter()
-                    .filter(|x| x != &user.id)
-                    .collect::<Vec<String>>(),
-            )
-            .await?;
+        // Fetch user data; self is already in the cache.
+        user_ids.remove(&user.id);
+        let user_ids: Vec<_> = user_ids.into_iter().collect();
+        let users = db.fetch_users(&user_ids).await?;
 
         self.cache.members = members
             .iter()
@@ -274,22 +265,43 @@ impl State {
             .map(|x| (x.id().to_string(), x))
             .collect();
 
-        // Make all users appear from our perspective.
-        let mut users: Vec<v0::User> = join_all(users.into_iter().map(|other_user| async {
-            let is_online = online_ids.contains(&other_user.id);
-            other_user.into_known(&user, is_online).await
-        }))
-        .await;
+        let known_ids: Vec<_> = self.cache.users.keys().cloned().collect();
+        let users = if fields.users {
+            let presences = get_presences(&known_ids).await;
+            let mut users = join_all(users.into_iter().map(|other_user| {
+                let presence = presences
+                    .get(other_user.id.as_str())
+                    .copied()
+                    .unwrap_or_default();
+                let perspective = &user;
+                async move {
+                    let mut other = other_user
+                        .into_known(perspective, presence.is_online())
+                        .await;
+                    other.mobile_online = other.online && presence.is_mobile();
+                    other.auto_away = other.online.then_some(presence.is_auto_away());
+                    other
+                }
+            }))
+            .await;
 
-        // Make sure we see our own user correctly.
-        users.push(user.into_self(true).await);
+            let presence = presences.get(user.id.as_str()).copied().unwrap_or_default();
+            let mut own_user = user.into_self(true).await;
+            own_user.mobile_online = own_user.online && presence.is_mobile();
+            own_user.auto_away =
+                (own_user.online && presence.is_online()).then_some(presence.is_auto_away());
+            users.push(own_user);
+            Some(users)
+        } else {
+            None
+        };
 
         // Set subscription state internally.
         self.reset_state().await;
         self.insert_subscription(self.private_topic.clone()).await;
 
-        for user in &users {
-            self.insert_subscription(user.id.clone()).await;
+        for id in known_ids {
+            self.insert_subscription(id).await;
         }
 
         for server in &servers {
@@ -305,7 +317,7 @@ impl State {
         }
 
         Ok(EventV1::Ready {
-            users: if fields.users { Some(users) } else { None },
+            users,
             servers: if fields.servers {
                 Some(join_all(servers.into_iter().map(|server| server.into(db))).await)
             } else {
@@ -397,36 +409,6 @@ impl State {
                     v.push(new_event);
                 }
             }
-        }
-    }
-
-    /// Push presence change to the user and all associated server topics
-    pub async fn broadcast_presence_change(&self, target: bool) {
-        let config = revolt_config::config().await;
-        if config.disable_events_dont_use {
-            return;
-        }
-
-        if if let Some(status) = &self.cache.users.get(&self.cache.user_id).unwrap().status {
-            status.presence != Some(Presence::Invisible)
-        } else {
-            true
-        } {
-            let event = EventV1::UserUpdate {
-                id: self.cache.user_id.clone(),
-                data: v0::PartialUser {
-                    online: Some(target),
-                    ..Default::default()
-                },
-                clear: vec![],
-                event_id: Some(ulid::Ulid::new().to_string()),
-            };
-
-            for server in self.cache.servers.keys() {
-                event.clone().p(server.clone()).await;
-            }
-
-            event.p(self.cache.user_id.clone()).await;
         }
     }
 
@@ -641,7 +623,9 @@ impl State {
                 }
             }
 
-            EventV1::UserUpdate { event_id, .. } => {
+            EventV1::UserUpdate {
+                id, data, event_id, ..
+            } => {
                 if let Some(id) = event_id {
                     if self.cache.seen_events.contains(id) {
                         return false;
@@ -651,14 +635,50 @@ impl State {
                 }
 
                 *event_id = None;
+                // Older publishers may omit derived presence fields. Clear them
+                // explicitly when presence becomes hidden or goes offline.
+                if data.online == Some(false)
+                    || data
+                        .status
+                        .as_ref()
+                        .and_then(|status| status.presence.as_ref())
+                        == Some(&v0::Presence::Invisible)
+                    || ((data.mobile_online == Some(true) || data.auto_away == Some(true))
+                        && self
+                            .cache
+                            .users
+                            .get(&self.cache.user_id)
+                            .is_some_and(|viewer| {
+                                viewer.relationship_with(id) == RelationshipStatus::BlockedOther
+                            }))
+                {
+                    data.mobile_online = Some(false);
+                    data.auto_away = Some(false);
+                }
             }
             EventV1::UserRelationship { id, user, .. } => {
-                self.cache.users.insert(id.clone(), user.clone().into());
+                // `id` is the recipient and `user.id` is the other user. Keep
+                // the viewer's relationship current for presence visibility.
+                if id == &self.cache.user_id {
+                    if let Some(viewer) = self.cache.users.get_mut(id) {
+                        let relations = viewer.relations.get_or_insert_with(Vec::new);
+                        relations.retain(|relation| relation.id != user.id);
+                        if user.relationship != v0::RelationshipStatus::None {
+                            relations.push(Relationship {
+                                id: user.id.clone(),
+                                status: user.relationship.clone().into(),
+                            });
+                        }
+                    }
+                }
+                self.cache
+                    .users
+                    .insert(user.id.clone(), user.clone().into());
 
-                if self.cache.can_subscribe_to_user(id) {
-                    self.insert_subscription(id.clone()).await;
+                if self.cache.can_subscribe_to_user(&user.id) {
+                    self.insert_subscription(user.id.clone()).await;
                 } else {
-                    self.remove_subscription(id).await;
+                    self.remove_subscription(&user.id).await;
                 }
             }
 
@@ -694,5 +714,329 @@ impl State {
         }
 
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_tungstenite::{client_async, tungstenite::Message};
+    use futures::{SinkExt, StreamExt};
+    use revolt_database::{
+        Presence, Session, User, UserStatus,
+        events::{client::Ping, server::ClientMessage},
+        iso8601_timestamp::Timestamp,
+    };
+    use revolt_presence::{
+        MOBILE_FLAG, create_session, delete_session, get_presence, set_session_idle,
+    };
+    use std::{num::NonZeroUsize, sync::LazyLock};
+    use tokio::{
+        net::{TcpListener, TcpStream},
+        time::{Duration, timeout},
+    };
+    use tokio_util::compat::TokioAsyncReadCompatExt;
+
+    #[tokio::test]
+    async fn live_presence_is_hidden_after_a_block() {
+        let db = Database::Reference(Default::default());
+        let viewer = User {
+            id: "viewer".to_string(),
+            ..Default::default()
+        };
+        let blocked = User {
+            id: "other".to_string(),
+            ..Default::default()
+        };
+        let mut state = State::from(
+            viewer.clone(),
+            "auth-session".to_string(),
+            NonZeroUsize::MIN,
+        );
+        let mut user = blocked.into_known_static(false).await;
+        user.relationship = v0::RelationshipStatus::BlockedOther;
+        let mut relationship = EventV1::UserRelationship {
+            id: viewer.id.clone(),
+            user,
+        };
+        assert!(state.handle_incoming_event_v1(&db, &mut relationship).await);
+        assert_eq!(state.clone_user().id, viewer.id);
+
+        for mobile_online in [Some(true), Some(false)] {
+            let mut update = EventV1::UserUpdate {
+                id: "other".to_string(),
+                data: v0::PartialUser {
+                    online: Some(true),
+                    mobile_online,
+                    auto_away: Some(true),
+                    ..Default::default()
+                },
+                clear: vec![],
+                event_id: None,
+            };
+            assert!(state.handle_incoming_event_v1(&db, &mut update).await);
+            let EventV1::UserUpdate { data, .. } = update else {
+                unreachable!()
+            };
+            assert_eq!(data.mobile_online, Some(false));
+            assert_eq!(data.auto_away, Some(false));
+        }
+    }
+
+    #[tokio::test]
+    async fn live_offline_and_invisible_updates_clear_auto_away_even_for_older_publishers() {
+        let db = Database::Reference(Default::default());
+        let mut state = State::from(User::default(), "auth-session".into(), NonZeroUsize::MIN);
+        for data in [
+            v0::PartialUser {
+                online: Some(false),
+                ..Default::default()
+            },
+            v0::PartialUser {
+                status: Some(v0::UserStatus {
+                    presence: Some(v0::Presence::Invisible),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ] {
+            let mut event = EventV1::UserUpdate {
+                id: "other".into(),
+                data,
+                clear: vec![],
+                event_id: None,
+            };
+            assert!(state.handle_incoming_event_v1(&db, &mut event).await);
+            assert_eq!(
+                serde_json::to_value(event).unwrap()["data"]["auto_away"],
+                false
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn socket_ready_idle_broadcast_and_disconnect_respect_presence_visibility() {
+        static DB: LazyLock<Database> = LazyLock::new(|| Database::Reference(Default::default()));
+        let db = &*DB;
+        revolt_config::config().await;
+        let mut viewer = User {
+            id: ulid::Ulid::new().to_string(),
+            ..Default::default()
+        };
+        let mut targets = Vec::new();
+        for (relationship, invisible, flags, idle) in [
+            (RelationshipStatus::Friend, false, Some(MOBILE_FLAG), true),
+            (RelationshipStatus::Friend, false, Some(0), false),
+            (RelationshipStatus::Friend, false, None, false),
+            (RelationshipStatus::Friend, true, Some(MOBILE_FLAG), true),
+            (
+                RelationshipStatus::BlockedOther,
+                false,
+                Some(MOBILE_FLAG),
+                true,
+            ),
+        ] {
+            let target = User {
+                id: ulid::Ulid::new().to_string(),
+                status: Some(UserStatus {
+                    presence: Some(if invisible {
+                        Presence::Invisible
+                    } else {
+                        Presence::Busy
+                    }),
+                    text: Some("my status".into()),
+                }),
+                ..Default::default()
+            };
+            db.insert_user(&target).await.unwrap();
+            let visible =
+                flags.is_some() && !invisible && relationship != RelationshipStatus::BlockedOther;
+            let expected = (
+                visible,
+                visible && flags == Some(MOBILE_FLAG),
+                visible && idle,
+            );
+            viewer
+                .relations
+                .get_or_insert_with(Vec::new)
+                .push(Relationship {
+                    id: target.id.clone(),
+                    status: relationship,
+                });
+            let session = match flags {
+                Some(flags) => {
+                    let session = create_session(&target.id, flags).await.unwrap().0;
+                    if idle {
+                        assert!(set_session_idle(&target.id, session, true).await);
+                    }
+                    Some(session)
+                }
+                None => None,
+            };
+            targets.push((target, expected, session));
+        }
+
+        let idle_viewer_session = create_session(&viewer.id, MOBILE_FLAG).await.unwrap().0;
+        assert!(set_session_idle(&viewer.id, idle_viewer_session, true).await);
+        db.insert_user(&viewer).await.unwrap();
+        let auth_session = Session {
+            id: ulid::Ulid::new().to_string(),
+            user_id: viewer.id.clone(),
+            token: "test-token".into(),
+            name: "test session".into(),
+            last_seen: Timestamp::now_utc(),
+            origin: None,
+            subscription: None,
+        };
+        auth_session.save(db).await.unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, addr) = listener.accept().await.unwrap();
+            crate::websocket::client(db, stream, addr).await;
+        });
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let (mut socket, _) = client_async(
+            format!("ws://{addr}/?format=msgpack&client=mobile&ready=users"),
+            stream.compat(),
+        )
+        .await
+        .unwrap();
+        let encode =
+            |message: ClientMessage| Message::Binary(rmp_serde::to_vec_named(&message).unwrap());
+        let decode =
+            |message: Message| -> EventV1 { rmp_serde::from_slice(&message.into_data()).unwrap() };
+        let limit = Duration::from_secs(5);
+        socket
+            .send(encode(ClientMessage::SetIdle { idle: true }))
+            .await
+            .unwrap();
+        socket
+            .send(encode(ClientMessage::Authenticate {
+                token: auth_session.token,
+            }))
+            .await
+            .unwrap();
+        let message = timeout(limit, socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(decode(message), EventV1::Authenticated));
+        let event = decode(
+            timeout(limit, socket.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        );
+        let encoded = serde_json::to_value(&event).unwrap();
+        let wire_users = encoded["users"].as_array().unwrap();
+        let EventV1::Ready {
+            users: Some(users), ..
+        } = event
+        else {
+            panic!("expected Ready users");
+        };
+        let own_user = users.iter().find(|user| user.id == viewer.id).unwrap();
+        assert!(own_user.online && own_user.mobile_online);
+        assert_eq!(own_user.auto_away, Some(false));
+        for (target, (online, mobile, away), _) in &targets {
+            let user = users.iter().find(|user| user.id == target.id).unwrap();
+            assert_eq!(
+                (user.online, user.mobile_online, user.auto_away),
+                (*online, *mobile, online.then_some(*away))
+            );
+            if *away {
+                let status = user.status.as_ref().unwrap();
+                assert_eq!(status.presence, Some(v0::Presence::Busy));
+                assert_eq!(status.text.as_deref(), Some("my status"));
+            }
+            let wire_user = wire_users
+                .iter()
+                .find(|user| user["_id"] == target.id)
+                .unwrap();
+            assert_eq!(
+                wire_user
+                    .get("mobile_online")
+                    .and_then(|value| value.as_bool()),
+                mobile.then_some(true)
+            );
+            assert_eq!(
+                wire_user.get("auto_away").and_then(|value| value.as_bool()),
+                online.then_some(*away)
+            );
+            // Old full user payloads don't include the fields.
+            let mut legacy = wire_user.clone();
+            legacy.as_object_mut().unwrap().remove("mobile_online");
+            legacy.as_object_mut().unwrap().remove("auto_away");
+            let legacy = serde_json::from_value::<v0::User>(legacy).unwrap();
+            assert!(!legacy.mobile_online && legacy.auto_away.is_none());
+        }
+
+        for idle in [true, false] {
+            socket
+                .send(encode(ClientMessage::SetIdle { idle }))
+                .await
+                .unwrap();
+            let message = timeout(limit, socket.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let EventV1::UserUpdate { id, data, .. } = decode(message) else {
+                panic!("expected UserUpdate after SetIdle");
+            };
+            assert_eq!(id, viewer.id);
+            assert_eq!(data.online, Some(true));
+            assert_eq!(data.mobile_online, Some(true));
+            assert_eq!(data.auto_away, Some(idle));
+            assert!(data.status.is_none());
+        }
+
+        // Repeating the current state leaves the event stream untouched.
+        socket
+            .send(encode(ClientMessage::SetIdle { idle: false }))
+            .await
+            .unwrap();
+        socket
+            .send(encode(ClientMessage::Ping {
+                data: Ping::Number(42),
+                responded: None,
+            }))
+            .await
+            .unwrap();
+        let message = timeout(limit, socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            decode(message),
+            EventV1::Pong {
+                data: Ping::Number(42)
+            }
+        ));
+
+        let mobile_friend = targets[0].0.clone().into(db, &viewer).await;
+        let rest_self = viewer.clone().into_self(false).await;
+        for rest_user in [mobile_friend, rest_self] {
+            assert!(rest_user.online);
+            let wire_user = serde_json::to_value(rest_user).unwrap();
+            assert!(wire_user.get("mobile_online").is_none());
+            assert!(wire_user.get("auto_away").is_none());
+        }
+
+        socket.close(None).await.unwrap();
+        drop(socket);
+        timeout(limit, server).await.unwrap().unwrap();
+        assert!(get_presence(&viewer.id).await.unwrap().is_auto_away());
+        assert!(delete_session(&viewer.id, idle_viewer_session).await);
+        assert!(!get_presence(&viewer.id).await.unwrap().is_online());
+        for (target, _, session) in targets {
+            if let Some(session) = session {
+                delete_session(&target.id, session).await;
+            }
+        }
     }
 }

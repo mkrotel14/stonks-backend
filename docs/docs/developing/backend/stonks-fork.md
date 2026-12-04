@@ -70,19 +70,24 @@ events.
 
 ## Build and image provenance
 
-The custom workflow builds:
+`.github/workflows/custom-api.yml` publishes `linux/amd64` images under
+`ghcr.io/<owner>/stonks-<name>:v4.0.1`: `base`, `api`, `events` (Bonfire),
+`voice-ingress`, `crond`, `pushd`, `autumn`, `january`, and `gifbox`.
 
-- `ghcr.io/<owner>/stonks-base:v0.15.5-stonks.1`
-- `ghcr.io/<owner>/stonks-api:v0.15.5-stonks.1`
-- `ghcr.io/<owner>/stonks-voice-ingress:v0.15.5-stonks.1`
+All eight runtime Dockerfiles accept `BASE_IMAGE`. The Stonks workflow passes
+it by digest so every runtime copies binaries from the same base, built from the
+release commit. Every image carries the OCI source, version, and revision labels;
+runtime images also record the builder digest in `io.stonks.builder.digest`.
 
-Each image receives `org.opencontainers.image.source`, `version`, and `revision`
-labels. The API and voice-ingress Dockerfiles accept `BASE_IMAGE`; retain that
-argument so runtime images contain binaries from the matching patched base.
+Bump `IMAGE_TAG` in the workflow for a new release. A push that updates the
+workflow on `main` starts publication. To resume a partial release, rerun the
+original run so the source revision stays the same. The workflow does not move
+already-published tags.
 
-Before deploying, record immutable image digests. The root API no longer exposes
-upstream build/commit metadata, so the reported package version cannot prove
-which post-0.15.5 source was built.
+Before deploying, record the eight runtime digest references from the GitHub
+Actions run summary, or look up each tag with `docker buildx imagetools inspect`
+after logging in to GHCR. Confirm the full set was published successfully. The
+reported Stoat package version cannot prove which Stonks revision was built.
 
 ## Pre-deployment checklist
 

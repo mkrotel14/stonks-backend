@@ -1,4 +1,4 @@
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 use super::client::Ping;
 
@@ -10,4 +10,5 @@ pub enum ClientMessage {
     EndTyping { channel: String },
     Subscribe { server_id: String },
     Ping { data: Ping, responded: Option<()> },
+    SetIdle { idle: bool },
 }

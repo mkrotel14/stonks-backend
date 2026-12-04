@@ -76,11 +76,15 @@ apps() {
   touch -am \
     crates/bonfire/src/main.rs \
     crates/delta/src/main.rs \
+    crates/services/autumn/src/main.rs \
+    crates/services/january/src/main.rs \
+    crates/services/gifbox/src/main.rs \
     crates/daemons/crond/src/main.rs \
     crates/daemons/pushd/src/main.rs \
     crates/daemons/voice-ingress/src/main.rs \
     crates/core/config/src/lib.rs \
     crates/core/database/src/lib.rs \
+    crates/core/files/src/lib.rs \
     crates/core/models/src/lib.rs \
     crates/core/parser/src/lib.rs \
     crates/core/permissions/src/lib.rs \

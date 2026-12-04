@@ -1116,6 +1116,8 @@ impl crate::User {
                 vec![]
             },
             badges,
+            mobile_online: false,
+            auto_away: None,
             online: can_see_profile
                 && revolt_presence::is_online(&self.id).await
                 && !matches!(
@@ -1179,6 +1181,8 @@ impl crate::User {
             avatar: self.avatar.map(|file| file.into()),
             relations: vec![],
             badges,
+            mobile_online: false,
+            auto_away: None,
             online: can_see_profile
                 && is_online
                 && !matches!(
@@ -1213,6 +1217,8 @@ impl crate::User {
             avatar: self.avatar.map(|file| file.into()),
             relations: vec![],
             badges,
+            mobile_online: false,
+            auto_away: None,
             online: is_online
                 && !matches!(
                     self.status,
@@ -1249,6 +1255,8 @@ impl crate::User {
                 })
                 .unwrap_or_default(),
             badges,
+            mobile_online: false,
+            auto_away: None,
             online: (force_online || revolt_presence::is_online(&self.id).await)
                 && !matches!(
                     self.status,
@@ -1317,6 +1325,8 @@ impl From<crate::PartialUser> for PartialUser {
             bot: value.bot.map(|bot| bot.into()),
             relationship: None,
             online: None,
+            mobile_online: None,
+            auto_away: None,
             id: value.id,
         }
     }
@@ -1365,6 +1375,20 @@ impl From<crate::RelationshipStatus> for RelationshipStatus {
             crate::RelationshipStatus::Incoming => RelationshipStatus::Incoming,
             crate::RelationshipStatus::Blocked => RelationshipStatus::Blocked,
             crate::RelationshipStatus::BlockedOther => RelationshipStatus::BlockedOther,
+        }
+    }
+}
+
+impl From<RelationshipStatus> for crate::RelationshipStatus {
+    fn from(value: RelationshipStatus) -> Self {
+        match value {
+            RelationshipStatus::None => Self::None,
+            RelationshipStatus::User => Self::User,
+            RelationshipStatus::Friend => Self::Friend,
+            RelationshipStatus::Outgoing => Self::Outgoing,
+            RelationshipStatus::Incoming => Self::Incoming,
+            RelationshipStatus::Blocked => Self::Blocked,
+            RelationshipStatus::BlockedOther => Self::BlockedOther,
         }
     }
 }

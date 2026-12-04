@@ -1,6 +1,7 @@
 use std::env;
 
-use revolt_database::AMQP;
+use futures::{StreamExt, stream};
+use revolt_database::{AMQP, User};
 use revolt_presence::clear_region;
 use tokio::net::TcpListener;
 
@@ -19,13 +20,17 @@ async fn main() {
     revolt_config::configure!(events);
     database::connect().await;
 
-    // Clean up the current region information.
+    AMQP::new_auto().await;
+
+    // Surviving gateways also need to see changes caused by stale sessions.
     let no_clear_region = env::var("NO_CLEAR_PRESENCE").unwrap_or_else(|_| "0".into()) == "1";
     if !no_clear_region {
-        clear_region(None).await;
+        stream::iter(clear_region(None).await)
+            .for_each_concurrent(16, |id| async move {
+                User::publish_presence(database::get_db(), &id, false).await;
+            })
+            .await;
     }
-
-    AMQP::new_auto().await;
 
     // Setup a TCP listener to accept WebSocket connections on.
     // By default, we bind to port 14703 on all interfaces.

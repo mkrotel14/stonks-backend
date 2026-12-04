@@ -1,9 +1,10 @@
 use std::{collections::HashSet, str::FromStr, time::Duration};
 
 use crate::{
+    AMQP, Database, File, RatelimitEvent,
+    amqp::try_get_amqp,
     events::client::EventV1,
     util::email::{email_templates, send_email},
-    Database, File, RatelimitEvent, AMQP,
 };
 
 use futures::future::join_all;
@@ -11,10 +12,10 @@ use iso8601_timestamp::Timestamp;
 use once_cell::sync::Lazy;
 use rand::seq::SliceRandom;
 use regex::{Regex, RegexBuilder};
-use revolt_config::{config, FeaturesLimits};
+use revolt_config::{FeaturesLimits, config};
 use revolt_models::v0::{self, UserBadges, UserFlags};
-use revolt_presence::filter_online;
-use revolt_result::{create_error, Result};
+use revolt_presence::{SessionPresence, filter_online, get_presence};
+use revolt_result::{Result, create_error};
 use serde_json::json;
 use ulid::Ulid;
 
@@ -673,6 +674,76 @@ impl User {
         }
     }
 
+    fn is_invisible(&self) -> bool {
+        self.status
+            .as_ref()
+            .and_then(|status| status.presence.as_ref())
+            == Some(&Presence::Invisible)
+    }
+
+    /// Fan out aggregate presence without exposing device or idle state while Invisible.
+    /// Lifecycle changes skip Invisible users; a visibility edit must send the clear.
+    pub async fn publish_presence(db: &Database, user_id: &str, visibility_changed: bool) {
+        if config().await.disable_events_dont_use {
+            return;
+        }
+
+        let mut topics: Vec<_> = match db.fetch_all_memberships(user_id).await {
+            Ok(memberships) => memberships
+                .into_iter()
+                .map(|member| member.id.server)
+                .collect(),
+            Err(err) => {
+                log::warn!("Could not load server topics for a presence update: {err:?}");
+                Vec::new()
+            }
+        };
+        topics.push(user_id.to_owned());
+
+        // An older socket's cached status may predate an edit to Invisible. Also
+        // read the aggregate after loading topics, not from an earlier mutation.
+        let Some(mut presence) =
+            Self::current_visible_presence(db, user_id, visibility_changed).await
+        else {
+            return;
+        };
+        for _ in 0..3 {
+            let event = presence_update(user_id, presence);
+            for topic in &topics {
+                if let Err(err) = redis_kiss::publish(topic, &event).await {
+                    log::warn!("Could not publish a Redis presence update: {err:?}");
+                }
+            }
+            if let Some(amqp) = try_get_amqp() {
+                for topic in &topics {
+                    if let Err(err) = amqp.publish_event(topic.clone(), &event).await {
+                        log::warn!("Could not publish a RabbitMQ presence update: {err:?}");
+                    }
+                }
+            }
+
+            // Another gateway may publish a newer snapshot during this fan-out.
+            // Correct a stale notification, but don't loop forever under churn.
+            match Self::current_visible_presence(db, user_id, true).await {
+                Some(current) if current != presence => presence = current,
+                _ => return,
+            }
+        }
+    }
+
+    async fn current_visible_presence(
+        db: &Database,
+        user_id: &str,
+        include_invisible: bool,
+    ) -> Option<SessionPresence> {
+        let user = db.fetch_user(user_id).await.ok()?;
+        if user.is_invisible() {
+            include_invisible.then_some(SessionPresence::Offline)
+        } else {
+            get_presence(user_id).await
+        }
+    }
+
     /// Update user data
     pub async fn update(
         &mut self,
@@ -680,6 +751,7 @@ impl User {
         partial: PartialUser,
         remove: Vec<FieldsUser>,
     ) -> Result<()> {
+        let was_invisible = self.is_invisible();
         for field in &remove {
             self.remove_field(field);
         }
@@ -695,6 +767,10 @@ impl User {
         }
         .p(self.id.clone())
         .await;
+
+        if was_invisible != self.is_invisible() {
+            Self::publish_presence(db, &self.id, true).await;
+        }
 
         Ok(())
     }
@@ -899,9 +975,182 @@ impl User {
     }
 }
 
+fn presence_update(user_id: &str, presence: SessionPresence) -> EventV1 {
+    EventV1::UserUpdate {
+        id: user_id.to_owned(),
+        data: v0::PartialUser {
+            online: Some(presence.is_online()),
+            mobile_online: Some(presence.is_mobile()),
+            auto_away: Some(presence.is_auto_away()),
+            ..Default::default()
+        },
+        clear: vec![],
+        event_id: Some(Ulid::new().to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::User;
+    use super::{EventV1, SessionPresence, User, presence_update};
+
+    #[test]
+    fn presence_updates_send_explicit_clears_but_other_updates_omit_derived_presence() {
+        use SessionPresence::{Offline, Online};
+        for (presence, online, mobile, away) in [
+            (
+                Online {
+                    mobile_only: true,
+                    auto_away: true,
+                },
+                true,
+                true,
+                true,
+            ),
+            (
+                Online {
+                    mobile_only: false,
+                    auto_away: false,
+                },
+                true,
+                false,
+                false,
+            ),
+            (Offline, false, false, false),
+        ] {
+            let event = serde_json::to_value(presence_update("user", presence)).unwrap();
+            assert_eq!(event["data"]["online"], online);
+            assert_eq!(event["data"]["mobile_online"], mobile);
+            assert_eq!(event["data"]["auto_away"], away);
+            assert!(event["data"].get("status").is_none());
+            let EventV1::UserUpdate { data, .. } = serde_json::from_value(event).unwrap() else {
+                panic!("expected UserUpdate");
+            };
+            assert_eq!(data.mobile_online, Some(mobile));
+            assert_eq!(data.auto_away, Some(away));
+        }
+
+        let legacy = serde_json::json!({"type":"UserUpdate", "id":"user", "data":{"online":true}});
+        let decoded: EventV1 = serde_json::from_value(legacy).unwrap();
+        let encoded = serde_json::to_value(decoded).unwrap();
+        assert!(encoded["data"].get("mobile_online").is_none());
+        assert!(encoded["data"].get("auto_away").is_none());
+    }
+
+    #[tokio::test]
+    async fn presence_is_broadcast_to_user_and_server_and_cleared_when_hidden() {
+        use crate::{Database, Member, MemberCompositeKey, PartialUser, Presence, UserStatus};
+        use futures::StreamExt;
+        use revolt_presence::{MOBILE_FLAG, create_session, delete_session, set_session_idle};
+        use tokio::time::{Duration, timeout};
+        use ulid::Ulid;
+
+        let db = Database::Reference(Default::default());
+        revolt_config::config().await;
+        let user = User {
+            id: Ulid::new().to_string(),
+            status: Some(UserStatus {
+                presence: Some(Presence::Busy),
+                text: Some("manual".into()),
+            }),
+            ..Default::default()
+        };
+        let server_id = Ulid::new().to_string();
+        db.insert_user(&user).await.unwrap();
+        db.insert_or_merge_member(&Member {
+            id: MemberCompositeKey {
+                user: user.id.clone(),
+                server: server_id.clone(),
+            },
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let mut subscriber = redis_kiss::open_pubsub_connection().await.unwrap();
+        subscriber.subscribe(&user.id).await.unwrap();
+        subscriber.subscribe(&server_id).await.unwrap();
+        let mut messages = subscriber.on_message();
+        let mut assert_update = async |online, mobile, away| {
+            let mut topics = std::collections::HashSet::new();
+            let mut previous_id = None;
+            for _ in 0..2 {
+                let message = timeout(Duration::from_secs(2), messages.next())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                topics.insert(message.get_channel_name().to_owned());
+                let event: EventV1 = redis_kiss::decode_payload(&message).unwrap();
+                let EventV1::UserUpdate {
+                    id, data, event_id, ..
+                } = event
+                else {
+                    panic!("expected UserUpdate");
+                };
+                assert_eq!(id, user.id);
+                assert_eq!(data.online, Some(online));
+                assert_eq!(data.mobile_online, Some(mobile));
+                assert_eq!(data.auto_away, Some(away));
+                assert!(data.status.is_none());
+                assert!(event_id.is_some());
+                if previous_id.is_some() {
+                    assert_eq!(previous_id, event_id);
+                }
+                previous_id = event_id;
+            }
+            assert!(topics.contains(&user.id) && topics.contains(&server_id));
+        };
+
+        let (mobile_session, true) = create_session(&user.id, MOBILE_FLAG).await.unwrap() else {
+            panic!("expected a transition");
+        };
+        User::publish_presence(&db, &user.id, false).await;
+        assert_update(true, true, false).await;
+        assert!(set_session_idle(&user.id, mobile_session, true).await);
+        User::publish_presence(&db, &user.id, false).await;
+        assert_update(true, true, true).await;
+        let (desktop_session, true) = create_session(&user.id, 0).await.unwrap() else {
+            panic!("expected a transition");
+        };
+        User::publish_presence(&db, &user.id, false).await;
+        assert_update(true, false, false).await;
+        assert!(set_session_idle(&user.id, desktop_session, true).await);
+        User::publish_presence(&db, &user.id, false).await;
+        assert_update(true, false, true).await;
+        assert!(set_session_idle(&user.id, desktop_session, false).await);
+        User::publish_presence(&db, &user.id, false).await;
+        assert_update(true, false, false).await;
+        assert!(delete_session(&user.id, desktop_session).await);
+        User::publish_presence(&db, &user.id, false).await;
+        assert_update(true, true, true).await;
+        assert_eq!(db.fetch_user(&user.id).await.unwrap().status, user.status);
+
+        let invisible = PartialUser {
+            status: Some(UserStatus {
+                presence: Some(Presence::Invisible),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        db.update_user(&user.id, &invisible, vec![]).await.unwrap();
+        // A lifecycle update while Invisible should publish nothing, but the
+        // visibility change itself must explicitly clear the derived presence.
+        User::publish_presence(&db, &user.id, false).await;
+        User::publish_presence(&db, &user.id, true).await;
+        assert_update(false, false, false).await;
+        db.update_user(
+            &user.id,
+            &PartialUser::default(),
+            vec![crate::FieldsUser::StatusPresence],
+        )
+        .await
+        .unwrap();
+        User::publish_presence(&db, &user.id, true).await;
+        assert_update(true, true, true).await;
+
+        assert!(delete_session(&user.id, mobile_session).await);
+        User::publish_presence(&db, &user.id, false).await;
+        assert_update(false, false, false).await;
+    }
 
     #[test]
     fn username_validation_blocked_names() {

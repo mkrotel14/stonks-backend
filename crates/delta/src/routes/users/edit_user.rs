@@ -74,9 +74,11 @@ pub async fn edit(
         }
     }
 
+    // Merge edits with the cleared fields without losing the prior status for update().
+    let mut cleared_user = user.clone();
     for field in &data.remove {
         let field: FieldsUser = field.clone().into();
-        user.remove_field(&field);
+        cleared_user.remove_field(&field);
     }
 
     let mut partial: PartialUser = PartialUser {
@@ -94,7 +96,7 @@ pub async fn edit(
 
     // 3. Apply new status
     if let Some(status) = data.status {
-        let mut new_status = user.status.take().unwrap_or_default();
+        let mut new_status = cleared_user.status.unwrap_or_default();
         if let Some(text) = status.text {
             new_status.text = Some(text);
         }
@@ -108,7 +110,7 @@ pub async fn edit(
 
     // 4. Apply new profile
     if let Some(profile) = data.profile {
-        let mut new_profile = user.profile.take().unwrap_or_default();
+        let mut new_profile = cleared_user.profile.unwrap_or_default();
         if let Some(content) = profile.content {
             new_profile.content = Some(content);
         }

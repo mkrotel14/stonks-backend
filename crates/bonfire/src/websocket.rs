@@ -7,19 +7,19 @@ use fred::{
     types::{ReconnectPolicy, RedisConfig},
 };
 use futures::{
+    FutureExt, SinkExt, StreamExt, TryStreamExt,
     channel::oneshot,
     join, pin_mut, select,
     stream::{SplitSink, SplitStream},
-    FutureExt, SinkExt, StreamExt, TryStreamExt,
 };
-use redis_kiss::{get_connection, AsyncCommands, PayloadType, REDIS_PAYLOAD_TYPE, REDIS_URI};
+use redis_kiss::{AsyncCommands, PayloadType, REDIS_PAYLOAD_TYPE, REDIS_URI, get_connection};
 use revolt_config::report_internal_error;
 use revolt_database::{
+    Database, User, UserHint,
     events::{client::EventV1, server::ClientMessage},
     iso8601_timestamp::Timestamp,
-    Database, User, UserHint,
 };
-use revolt_presence::{create_session, delete_session};
+use revolt_presence::{create_session, delete_session, set_session_idle};
 
 use revolt_result::create_error;
 use sentry::Level;
@@ -123,6 +123,42 @@ pub async fn client(db: &'static Database, stream: TcpStream, addr: SocketAddr) 
         return;
     }
 
+    // Only an authenticated connection can register presence. Register before
+    // taking the Ready snapshot so it includes this connection, even for self.
+    let presence_session = create_session(&user_id, config.presence_flags()).await;
+    if let Some((_, true)) = presence_session {
+        User::publish_presence(db, &user_id, false).await;
+    }
+
+    run_authenticated(
+        db,
+        addr,
+        &config,
+        &mut state,
+        presence_session.map(|(id, _)| id),
+        write,
+        read,
+    )
+    .await;
+
+    if let Some((session_id, _)) = presence_session {
+        if delete_session(&user_id, session_id).await {
+            User::publish_presence(db, &user_id, false).await;
+        }
+    }
+}
+
+async fn run_authenticated(
+    db: &'static Database,
+    addr: SocketAddr,
+    config: &ProtocolConfiguration,
+    state: &mut State,
+    presence_session: Option<u32>,
+    mut write: WsWriter,
+    read: WsReader,
+) {
+    let user_id = state.cache.user_id.clone();
+
     // Download required data to local cache and send Ready payload.
     let ready_payload = match report_internal_error!(
         state
@@ -145,14 +181,6 @@ pub async fn client(db: &'static Database, stream: TcpStream, addr: SocketAddr) 
         }
     }
 
-    // Create presence session.
-    let (first_session, session_id) = create_session(&user_id, 0).await;
-
-    // If this was the first session, notify other users that we just went online.
-    if first_session {
-        state.broadcast_presence_change(true).await;
-    }
-
     {
         // Setup channels and mutexes
         let write = Mutex::new(write);
@@ -164,42 +192,44 @@ pub async fn client(db: &'static Database, stream: TcpStream, addr: SocketAddr) 
         // Create channels through which the tasks can signal to each other they need to clean up
         let (kill_signal_1_s, kill_signal_1_r) = async_channel::bounded(1);
         let (kill_signal_2_s, kill_signal_2_r) = async_channel::bounded(1);
+        let (subscribed_s, subscribed_r) = oneshot::channel();
 
         // Create a PubSub connection to poll on.
         let listener = listener_with_kill_signal(
             db,
-            &mut state,
+            state,
             addr,
-            &config,
+            config,
             topic_signal_r,
             kill_signal_1_r,
             &write,
             kill_signal_2_s,
+            subscribed_s,
         );
 
-        // Read from WebSocket stream.
-        let worker = worker_with_kill_signal(
-            addr,
-            subscribed,
-            active_servers,
-            user_id.clone(),
-            &config,
-            topic_signal_s,
-            kill_signal_2_r,
-            read,
-            &write,
-            kill_signal_1_s,
-            db,
-        );
+        // A client can report idle as soon as it sees Ready. Subscribe before
+        // processing that message so the socket can receive its own update.
+        let worker = async {
+            if subscribed_r.await.is_ok() {
+                worker(
+                    addr,
+                    subscribed,
+                    active_servers,
+                    user_id,
+                    presence_session,
+                    config,
+                    topic_signal_s,
+                    kill_signal_2_r,
+                    read,
+                    &write,
+                    db,
+                )
+                .await;
+            }
+            kill_signal_1_s.send(()).await.ok();
+        };
 
         join!(listener, worker);
-    }
-    // Clean up presence session.
-    let last_session = delete_session(&user_id, session_id).await;
-
-    // If this was the last session, notify other users that we just went offline.
-    if last_session {
-        state.broadcast_presence_change(false).await;
     }
 }
 
@@ -213,6 +243,7 @@ async fn listener_with_kill_signal(
     kill_signal_r: async_channel::Receiver<()>,
     write: &Mutex<WsWriter>,
     kill_signal_s: async_channel::Sender<()>,
+    subscribed_s: oneshot::Sender<()>,
 ) {
     listener(
         db,
@@ -222,11 +253,13 @@ async fn listener_with_kill_signal(
         topic_signal_r,
         kill_signal_r,
         write,
+        subscribed_s,
     )
     .await;
     kill_signal_s.send(()).await.ok();
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn listener(
     db: &'static Database,
     state: &mut State,
@@ -235,6 +268,7 @@ async fn listener(
     topic_signal_r: async_channel::Receiver<()>,
     kill_signal_r: async_channel::Receiver<()>,
     write: &Mutex<WsWriter>,
+    subscribed_s: oneshot::Sender<()>,
 ) {
     let stoat_config = revolt_config::config().await;
     let url = stoat_config
@@ -274,6 +308,7 @@ async fn listener(
     });
 
     let mut message_rx = subscriber.message_rx();
+    let mut subscribed_s = Some(subscribed_s);
     'out: loop {
         // Check for state changes for subscriptions.
         match state.apply_state().await {
@@ -312,6 +347,9 @@ async fn listener(
                 }
             }
             SubscriptionStateChange::None => {}
+        }
+        if let Some(sender) = subscribed_s.take() {
+            sender.send(()).ok();
         }
 
         let t1 = message_rx.recv().fuse();
@@ -410,41 +448,12 @@ async fn listener(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn worker_with_kill_signal(
-    addr: SocketAddr,
-    subscribed: Arc<RwLock<HashSet<String>>>,
-    active_servers: Arc<Mutex<lru_time_cache::LruCache<String, ()>>>,
-    user_id: String,
-    config: &ProtocolConfiguration,
-    topic_signal_s: async_channel::Sender<()>,
-    kill_signal_r: async_channel::Receiver<()>,
-    read: WsReader,
-    write: &Mutex<WsWriter>,
-    kill_signal_s: async_channel::Sender<()>,
-    db: &Database,
-) {
-    worker(
-        addr,
-        subscribed,
-        active_servers,
-        user_id,
-        config,
-        topic_signal_s,
-        kill_signal_r,
-        read,
-        write,
-        db,
-    )
-    .await;
-    kill_signal_s.send(()).await.ok();
-}
-
-#[allow(clippy::too_many_arguments)]
 async fn worker(
     addr: SocketAddr,
     subscribed: Arc<RwLock<HashSet<String>>>,
     active_servers: Arc<Mutex<lru_time_cache::LruCache<String, ()>>>,
     user_id: String,
+    presence_session: Option<u32>,
     config: &ProtocolConfiguration,
     topic_signal_s: async_channel::Sender<()>,
     kill_signal_r: async_channel::Receiver<()>,
@@ -487,6 +496,13 @@ async fn worker(
                 };
 
                 match payload {
+                    ClientMessage::SetIdle { idle } => {
+                        if let Some(id) = presence_session {
+                            if set_session_idle(&user_id, id, idle).await {
+                                User::publish_presence(db, &user_id, false).await;
+                            }
+                        }
+                    }
                     ClientMessage::BeginTyping { channel } => {
                         if !subscribed.read().await.contains(&channel) {
                             continue;

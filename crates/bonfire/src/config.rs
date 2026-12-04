@@ -1,9 +1,9 @@
-use async_tungstenite::tungstenite::{handshake, Message};
+use async_tungstenite::tungstenite::{Message, handshake};
 use futures::channel::oneshot::Sender;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use revolt_database::events::client::ReadyPayloadFields;
-use revolt_result::{create_error, Result};
+use revolt_result::{Result, create_error};
 use serde::{Deserialize, Serialize};
 
 /// matches either a single word ie "users" or a key and value ie "settings[notifications]"
@@ -23,25 +23,11 @@ pub struct ProtocolConfiguration {
     protocol_version: i32,
     format: ProtocolFormat,
     session_token: Option<String>,
+    mobile_client: bool,
     ready_payload_fields: ReadyPayloadFields,
 }
 
 impl ProtocolConfiguration {
-    /// Create a new protocol configuration object from provided data
-    pub fn from(
-        protocol_version: i32,
-        format: ProtocolFormat,
-        session_token: Option<String>,
-        ready_payload_fields: ReadyPayloadFields,
-    ) -> Self {
-        Self {
-            protocol_version,
-            format,
-            session_token,
-            ready_payload_fields,
-        }
-    }
-
     /// Decode some WebSocket message into a T: Deserialize using the client's specified protocol format
     pub fn decode<'a, T: Deserialize<'a>>(&self, msg: &'a Message) -> Result<T> {
         match self.format {
@@ -94,6 +80,15 @@ impl ProtocolConfiguration {
         &self.format
     }
 
+    /// Presence flags requested by this connection, not authentication data.
+    pub fn presence_flags(&self) -> u8 {
+        if self.mobile_client {
+            revolt_presence::MOBILE_FLAG
+        } else {
+            0
+        }
+    }
+
     /// Get ready payload fields
     pub fn get_ready_payload_fields(&self) -> &ReadyPayloadFields {
         &self.ready_payload_fields
@@ -127,6 +122,7 @@ impl handshake::server::Callback for WebsocketHandshakeCallback {
         let mut protocol_version = 1;
         let mut format = ProtocolFormat::Json;
         let mut session_token = None;
+        let mut mobile_client = false;
         let mut ready_payload_fields = if params.iter().any(|(k, _)| *k == "ready") {
             // If they pass the ready field, set all fields to false
 
@@ -159,6 +155,7 @@ impl handshake::server::Callback for WebsocketHandshakeCallback {
                     _ => {}
                 },
                 "token" => session_token = Some(value.into()),
+                "client" => mobile_client = value == "mobile",
                 "ready" => {
                     // Re-enable all the fields the client specifies
                     if let Some(captures) = READY_PAYLOAD_FIELD_REGEX.captures(value) {
@@ -196,6 +193,7 @@ impl handshake::server::Callback for WebsocketHandshakeCallback {
                 protocol_version,
                 format,
                 session_token,
+                mobile_client,
                 ready_payload_fields,
             })
             .is_ok()
@@ -203,6 +201,66 @@ impl handshake::server::Callback for WebsocketHandshakeCallback {
             Ok(response)
         } else {
             Err(handshake::server::ErrorResponse::new(None))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use handshake::server::{Callback, Request, Response};
+
+    #[test]
+    fn set_idle_decodes_as_a_boolean_socket_message() {
+        use revolt_database::events::server::ClientMessage;
+
+        let (tx, rx) = futures::channel::oneshot::channel();
+        WebsocketHandshakeCallback::from(tx)
+            .on_request(&Request::new(()), Response::new(()))
+            .unwrap();
+        let config = futures::executor::block_on(rx).unwrap();
+        for idle in [true, false] {
+            let message = Message::Text(format!(r#"{{"type":"SetIdle","idle":{idle}}}"#));
+            assert!(matches!(
+                config.decode(&message).unwrap(),
+                ClientMessage::SetIdle { idle: got } if got == idle
+            ));
+        }
+        for message in [
+            r#"{"type":"SetIdle"}"#,
+            r#"{"type":"SetIdle","idle":"true"}"#,
+        ] {
+            assert!(
+                config
+                    .decode::<ClientMessage>(&Message::Text(message.into()))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn mobile_requires_exact_query_value() {
+        for (query, flags) in [
+            ("", 0),
+            ("&client=desktop", 0),
+            ("&client=Mobile", 0),
+            ("&client=mobileish", 0),
+            ("&client=mobile", revolt_presence::MOBILE_FLAG),
+        ] {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            let request = Request::builder()
+                .uri(format!("/?token=existing-session{query}"))
+                .body(())
+                .unwrap();
+            WebsocketHandshakeCallback::from(tx)
+                .on_request(&request, Response::new(()))
+                .unwrap();
+            let config = futures::executor::block_on(rx).unwrap();
+            assert_eq!(config.presence_flags(), flags);
+            assert_eq!(
+                config.get_session_token().as_deref(),
+                Some("existing-session")
+            );
         }
     }
 }
