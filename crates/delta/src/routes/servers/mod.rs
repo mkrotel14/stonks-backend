@@ -5,6 +5,7 @@ mod audit_log_query;
 mod ban_create;
 mod ban_list;
 mod ban_remove;
+mod category_create;
 mod channel_create;
 mod discover;
 mod emoji_list;
@@ -35,6 +36,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         server_edit::edit,
         server_ack::ack,
         channel_create::create_server_channel,
+        category_create::create_server_category,
         member_fetch_all::fetch_all,
         member_remove::kick,
         member_fetch::fetch,

@@ -1,7 +1,7 @@
 use revolt_result::Result;
 
 use crate::ReferenceDb;
-use crate::{FieldsRole, FieldsServer, PartialRole, PartialServer, Role, Server};
+use crate::{Category, FieldsRole, FieldsServer, PartialRole, PartialServer, Role, Server};
 
 use super::AbstractServers;
 
@@ -69,6 +69,14 @@ impl AbstractServers for ReferenceDb {
         } else {
             Err(create_error!(NotFound))
         }
+    }
+
+    async fn append_server_category(&self, id: &str, category: &Category) -> Result<Vec<Category>> {
+        let mut servers = self.servers.lock().await;
+        let server = servers.get_mut(id).ok_or_else(|| create_error!(NotFound))?;
+        let categories = server.categories.get_or_insert_with(Vec::new);
+        categories.push(category.clone());
+        Ok(categories.clone())
     }
 
     /// Delete a server by its id

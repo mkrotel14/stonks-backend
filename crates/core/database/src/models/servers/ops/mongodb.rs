@@ -1,8 +1,10 @@
 use bson::{to_document, Bson, Document};
 use futures::StreamExt;
+use mongodb::options::ReturnDocument;
 use revolt_result::Result;
+use serde::Deserialize;
 
-use crate::{FieldsRole, FieldsServer, PartialRole, PartialServer, Role, Server};
+use crate::{Category, FieldsRole, FieldsServer, PartialRole, PartialServer, Role, Server};
 use crate::{IntoDocumentPath, MongoDb};
 
 use super::AbstractServers;
@@ -71,6 +73,36 @@ impl AbstractServers for MongoDb {
             None
         )
         .map(|_| ())
+    }
+
+    async fn append_server_category(&self, id: &str, category: &Category) -> Result<Vec<Category>> {
+        #[derive(Deserialize)]
+        struct ServerCategories {
+            categories: Vec<Category>,
+        }
+
+        let category =
+            to_document(category).map_err(|_| create_database_error!("to_document", "category"))?;
+        self.col::<ServerCategories>(COL)
+            .find_one_and_update(
+                doc! { "_id": id },
+                vec![doc! {
+                    "$set": {
+                        "categories": {
+                            "$concatArrays": [
+                                { "$ifNull": ["$categories", []] },
+                                { "$literal": [category] }
+                            ]
+                        }
+                    }
+                }],
+            )
+            .projection(doc! { "_id": 0, "categories": 1 })
+            .return_document(ReturnDocument::After)
+            .await
+            .map_err(|_| create_database_error!("find_one_and_update", COL))?
+            .map(|server| server.categories)
+            .ok_or_else(|| create_error!(NotFound))
     }
 
     /// Delete a server by its id

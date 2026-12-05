@@ -1,6 +1,6 @@
 use revolt_result::Result;
 
-use crate::{FieldsRole, FieldsServer, PartialRole, PartialServer, Role, Server};
+use crate::{Category, FieldsRole, FieldsServer, PartialRole, PartialServer, Role, Server};
 
 #[cfg(feature = "mongodb")]
 mod mongodb;
@@ -26,6 +26,9 @@ pub trait AbstractServers: Sync + Send {
         partial: &PartialServer,
         remove: Vec<FieldsServer>,
     ) -> Result<()>;
+
+    /// Atomically append a category and return the updated category list.
+    async fn append_server_category(&self, id: &str, category: &Category) -> Result<Vec<Category>>;
 
     /// Delete a server by its id
     async fn delete_server(&self, id: &str) -> Result<()>;

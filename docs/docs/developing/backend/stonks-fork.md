@@ -71,7 +71,7 @@ events.
 ## Build and image provenance
 
 `.github/workflows/custom-api.yml` publishes `linux/amd64` images under
-`ghcr.io/<owner>/stonks-<name>:v4.0.1`: `base`, `api`, `events` (Bonfire),
+`ghcr.io/<owner>/stonks-<name>:v4.0.2`: `base`, `api`, `events` (Bonfire),
 `voice-ingress`, `crond`, `pushd`, `autumn`, `january`, and `gifbox`.
 
 All eight runtime Dockerfiles accept `BASE_IMAGE`. The Stonks workflow passes

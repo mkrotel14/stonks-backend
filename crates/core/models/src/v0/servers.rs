@@ -179,6 +179,14 @@ auto_derived!(
         pub nsfw: Option<bool>,
     }
 
+    /// Information about a new server category to create
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataCreateServerCategory {
+        /// Category title
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
+        pub name: String,
+    }
+
     /// Information about new role to create
     #[cfg_attr(feature = "validator", derive(Validate))]
     pub struct DataCreateRole {

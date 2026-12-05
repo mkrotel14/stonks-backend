@@ -225,6 +225,29 @@ impl Server {
         Ok(())
     }
 
+    /// Create a category and publish the category list returned by the append.
+    pub async fn create_category(&self, db: &Database, title: String) -> Result<Category> {
+        let category = Category {
+            id: Ulid::new().to_string(),
+            title,
+            channels: Vec::new(),
+        };
+        let categories = db.append_server_category(&self.id, &category).await?;
+
+        EventV1::ServerUpdate {
+            id: self.id.clone(),
+            data: v0::PartialServer {
+                categories: Some(categories.into_iter().map(Into::into).collect()),
+                ..Default::default()
+            },
+            clear: Vec::new(),
+        }
+        .p(self.id.clone())
+        .await;
+
+        Ok(category)
+    }
+
     /// Delete a server
     pub async fn delete(self, db: &Database) -> Result<()> {
         EventV1::ServerDelete {
@@ -540,6 +563,78 @@ mod tests {
 
     use lapin::{ExchangeKind, options::ExchangeDeclareOptions, types::FieldTable};
     use crate::{fixture, util::permissions::DatabasePermissionQuery};
+
+    #[tokio::test]
+    async fn concurrent_category_appends_preserve_existing_categories() {
+        use super::{Category, Database, Server, User};
+        use crate::DatabaseInfo;
+        use revolt_models::v0::DataCreateServer;
+
+        let db = if std::env::var("TEST_DB").as_deref() == Ok("MONGODB") {
+            DatabaseInfo::Test(format!("revolt_category_test_{}", ulid::Ulid::new()))
+                .connect()
+                .await
+                .unwrap()
+        } else {
+            Database::Reference(Default::default())
+        };
+        let (server, _) = Server::create(
+            &db,
+            DataCreateServer {
+                name: "Test server".into(),
+                ..Default::default()
+            },
+            &User::default(),
+            false,
+        )
+        .await
+        .unwrap();
+        let existing = Category {
+            id: "existing".into(),
+            title: "Existing".into(),
+            channels: vec!["channel".into()],
+        };
+        assert_eq!(
+            db.append_server_category(&server.id, &existing)
+                .await
+                .unwrap(),
+            [existing.clone()]
+        );
+
+        let first = Category {
+            id: "first".into(),
+            title: "$literal title".into(),
+            channels: vec![],
+        };
+        let second = Category {
+            id: "second".into(),
+            title: "Second".into(),
+            channels: vec![],
+        };
+        let (left, right) = tokio::join!(
+            db.append_server_category(&server.id, &first),
+            db.append_server_category(&server.id, &second),
+        );
+        let left = left.unwrap();
+        let right = right.unwrap();
+        let stored = db
+            .fetch_server(&server.id)
+            .await
+            .unwrap()
+            .categories
+            .unwrap();
+        db.drop_database().await;
+
+        assert_eq!(stored.len(), 3);
+        assert_eq!(stored[0], existing);
+        assert!(stored[1..].contains(&first));
+        assert!(stored[1..].contains(&second));
+        assert_eq!(left.last(), Some(&first));
+        assert_eq!(right.last(), Some(&second));
+        assert!(
+            (left == stored[..2] && right == stored) || (right == stored[..2] && left == stored)
+        );
+    }
 
     #[tokio::test]
     async fn permissions() {
