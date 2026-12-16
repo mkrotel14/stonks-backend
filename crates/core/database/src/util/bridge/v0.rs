@@ -1509,6 +1509,9 @@ impl From<crate::VoiceInformation> for VoiceInformation {
     fn from(value: crate::VoiceInformation) -> Self {
         VoiceInformation {
             max_users: value.max_users,
+            mode: value.mode.map(|mode| match mode {
+                crate::VoiceMode::Arma3Rr => VoiceMode::Arma3Rr,
+            }),
         }
     }
 }
@@ -1517,7 +1520,54 @@ impl From<VoiceInformation> for crate::VoiceInformation {
     fn from(value: VoiceInformation) -> Self {
         crate::VoiceInformation {
             max_users: value.max_users,
+            mode: value.mode.map(|mode| match mode {
+                VoiceMode::Arma3Rr => crate::VoiceMode::Arma3Rr,
+            }),
         }
+    }
+}
+
+#[cfg(all(test, feature = "mongodb"))]
+mod voice_mode_tests {
+    use super::*;
+    use bson::doc;
+    use serde_json::json;
+
+    #[test]
+    fn arma3_rr_voice_mode_round_trips() {
+        let create: DataCreateServerChannel = serde_json::from_value(json!({
+            "type": "Voice",
+            "name": "Arma 3 Voice Channel",
+            "voice": { "mode": "arma3_rr", "max_users": 8 }
+        }))
+        .unwrap();
+        let voice = crate::VoiceInformation::from(create.voice.unwrap());
+        let stored = bson::to_document(&voice).unwrap();
+        assert_eq!(stored.get_str("mode").unwrap(), "arma3_rr");
+
+        let reloaded = bson::from_document::<crate::VoiceInformation>(stored).unwrap();
+        assert_eq!(reloaded, voice);
+        assert_eq!(
+            serde_json::to_value(VoiceInformation::from(reloaded)).unwrap(),
+            json!({ "mode": "arma3_rr", "max_users": 8 })
+        );
+    }
+
+    #[test]
+    fn omitted_voice_mode_preserves_ordinary_voice() {
+        let legacy_json = json!({ "max_users": 8 });
+        let api_voice: VoiceInformation = serde_json::from_value(legacy_json.clone()).unwrap();
+        assert_eq!(api_voice.mode, None);
+
+        let legacy_doc = doc! { "max_users": 8 };
+        let stored = bson::from_document::<crate::VoiceInformation>(legacy_doc).unwrap();
+        assert_eq!(stored.mode, None);
+        assert!(bson::to_document(&stored).unwrap().get("mode").is_none());
+        assert_eq!(crate::VoiceInformation::from(api_voice), stored);
+        assert_eq!(
+            serde_json::to_value(VoiceInformation::from(stored)).unwrap(),
+            legacy_json
+        );
     }
 }
 

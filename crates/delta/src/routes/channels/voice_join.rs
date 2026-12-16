@@ -51,6 +51,7 @@ pub async fn call(
 
     let current_permissions = calculate_channel_permissions(&mut permissions).await;
     current_permissions.throw_if_lacking_channel_permission(ChannelPermission::Connect)?;
+    VoiceClient::check_standard_admission(&channel)?;
 
     let user_voice_channel = UserVoiceChannel::from_channel(&channel);
 

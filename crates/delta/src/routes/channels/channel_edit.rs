@@ -39,6 +39,16 @@ pub async fn edit(
         .await
         .throw_if_lacking_channel_permission(ChannelPermission::ManageChannel)?;
 
+    let voice_mode = channel.voice().and_then(|voice| voice.mode);
+    if data
+        .voice
+        .as_ref()
+        .is_some_and(|voice| voice.mode.is_some())
+        || (voice_mode.is_some() && data.remove.contains(&v0::FieldsChannel::Voice))
+    {
+        return Err(create_error!(InvalidOperation));
+    }
+
     if data.name.is_none()
         && data.description.is_none()
         && data.icon.is_none()
@@ -261,8 +271,10 @@ pub async fn edit(
             }
 
             if let Some(new_voice) = data.voice {
-                *voice = Some(new_voice.clone().into());
-                partial.voice = Some(new_voice.into());
+                let mut new_voice: revolt_database::VoiceInformation = new_voice.into();
+                new_voice.mode = voice_mode;
+                *voice = Some(new_voice.clone());
+                partial.voice = Some(new_voice);
             }
 
             if let Some(new_slowmode) = data.slowmode {

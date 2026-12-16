@@ -123,6 +123,14 @@ auto_derived!(
         /// Maximium amount of users allowed in the voice channel at once
         #[serde(skip_serializing_if = "Option::is_none")]
         pub max_users: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub mode: Option<VoiceMode>,
+    }
+
+    #[derive(Copy)]
+    pub enum VoiceMode {
+        #[serde(rename = "arma3_rr")]
+        Arma3Rr,
     }
 );
 
