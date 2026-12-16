@@ -1,10 +1,14 @@
 # Maintaining and deploying the Stonks backend fork
 
 This repository tracks official Stoat and adds a small set of native voice fixes
-required by the Stonks desktop client. The current baseline merges official Stoat
-`main` at `ae69b655192e5196850fdd1f41e84ef144c16c37`, which reports version
-0.15.5 but contains additional unreleased commits. Pin deployments by the Stonks
-image tag and OCI revision/digest, not by `0.15.5` alone.
+required by the Stonks desktop client. Stonks backend `v4.0.3` merges stable Stoat
+`v0.16.6` (`f54341ae4d5b9b4414543a2cbdd55f26b4a26ffe`) and retains MongoDB
+migration revision 55. Pin deployments by the Stonks image tag and OCI
+revision/digest, not by the Stoat version alone.
+
+This release persists channels with `voice.mode = "arma3_rr"` and rejects
+ordinary voice tokens and forced moves into them. It does not mount RR game
+admission or private signaling and does not enable playable RR voice.
 
 ## Why this fork exists
 
@@ -27,7 +31,7 @@ and data packets. The fork preserves these server-side contracts:
 Do not drop these changes during an upstream merge. The highest-risk overlap is
 `crates/daemons/voice-ingress/src/api.rs`.
 
-## Changes inherited from current Stoat main
+## Changes inherited from earlier Stoat upgrades
 
 The merged upstream includes Stoat 0.15.4 and 0.15.5 plus later changes:
 
@@ -71,7 +75,7 @@ events.
 ## Build and image provenance
 
 `.github/workflows/custom-api.yml` publishes `linux/amd64` images under
-`ghcr.io/<owner>/stonks-<name>:v4.0.2`: `base`, `api`, `events` (Bonfire),
+`ghcr.io/<owner>/stonks-<name>:v4.0.3`: `base`, `api`, `events` (Bonfire),
 `voice-ingress`, `crond`, `pushd`, `autumn`, `january`, and `gifbox`.
 
 All eight runtime Dockerfiles accept `BASE_IMAGE`. The Stonks workflow passes

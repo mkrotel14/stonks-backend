@@ -97,6 +97,7 @@ pub async fn call(
             EventV1::VoiceChannelLeave {
                 id: previous_channel_id.clone(),
                 user: user.id.clone(),
+                reason: None,
             }
             .p(previous_channel_id)
             .await;
