@@ -127,17 +127,6 @@ auto_derived!(
         #[cfg_attr(feature = "validator", validate(range(min = 1)))]
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub max_users: Option<usize>,
-
-        /// Optional server voice mode, set only on channel creation.
-        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-        pub mode: Option<VoiceMode>,
-    }
-
-    /// Special admission mode for a server voice channel
-    #[derive(Copy)]
-    pub enum VoiceMode {
-        #[cfg_attr(feature = "serde", serde(rename = "arma3_rr"))]
-        Arma3Rr,
     }
 
     /// Partial representation of a channel
@@ -204,7 +193,7 @@ auto_derived!(
         /// Whether this channel is archived
         pub archived: Option<bool>,
 
-        /// Voice information for voice channels. Omit `mode` when editing; it is immutable.
+        /// Voice Information for voice channels
         pub voice: Option<VoiceInformation>,
 
         /// The channel's slow mode delay in seconds, up to 6 hours
@@ -267,8 +256,7 @@ auto_derived!(
         #[serde(skip_serializing_if = "Option::is_none")]
         pub nsfw: Option<bool>,
 
-        /// Voice information for a server voice channel. To opt into Arma 3 RR,
-        /// set `mode` to `arma3_rr`. The suggested channel name is `Arma 3 Voice Channel`.
+        /// Voice Information for when this channel is also a voice channel
         #[serde(skip_serializing_if = "Option::is_none")]
         pub voice: Option<VoiceInformation>,
     }

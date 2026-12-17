@@ -1509,9 +1509,6 @@ impl From<crate::VoiceInformation> for VoiceInformation {
     fn from(value: crate::VoiceInformation) -> Self {
         VoiceInformation {
             max_users: value.max_users,
-            mode: value.mode.map(|mode| match mode {
-                crate::VoiceMode::Arma3Rr => VoiceMode::Arma3Rr,
-            }),
         }
     }
 }
@@ -1520,54 +1517,61 @@ impl From<VoiceInformation> for crate::VoiceInformation {
     fn from(value: VoiceInformation) -> Self {
         crate::VoiceInformation {
             max_users: value.max_users,
-            mode: value.mode.map(|mode| match mode {
-                VoiceMode::Arma3Rr => crate::VoiceMode::Arma3Rr,
-            }),
         }
     }
 }
 
 #[cfg(all(test, feature = "mongodb"))]
-mod voice_mode_tests {
+mod voice_compatibility_tests {
     use super::*;
     use bson::doc;
     use serde_json::json;
 
     #[test]
-    fn arma3_rr_voice_mode_round_trips() {
-        let create: DataCreateServerChannel = serde_json::from_value(json!({
-            "type": "Voice",
-            "name": "Arma 3 Voice Channel",
-            "voice": { "mode": "arma3_rr", "max_users": 8 }
-        }))
-        .unwrap();
-        let voice = crate::VoiceInformation::from(create.voice.unwrap());
-        let stored = bson::to_document(&voice).unwrap();
-        assert_eq!(stored.get_str("mode").unwrap(), "arma3_rr");
-
-        let reloaded = bson::from_document::<crate::VoiceInformation>(stored).unwrap();
-        assert_eq!(reloaded, voice);
-        assert_eq!(
-            serde_json::to_value(VoiceInformation::from(reloaded)).unwrap(),
-            json!({ "mode": "arma3_rr", "max_users": 8 })
-        );
+    fn stored_voice_channels_ignore_legacy_rr_mode() {
+        let ordinary_voice = doc! { "max_users": 8_i64 };
+        for voice in [
+            ordinary_voice.clone(),
+            doc! { "max_users": 8_i64, "mode": "arma3_rr" },
+        ] {
+            let channel: crate::Channel = bson::from_document(doc! {
+                "channel_type": "TextChannel",
+                "_id": "channel",
+                "server": "server",
+                "name": "Voice",
+                "voice": voice,
+            })
+            .unwrap();
+            assert_eq!(channel.voice().unwrap().max_users, Some(8));
+            assert_eq!(
+                bson::to_document(&channel)
+                    .unwrap()
+                    .get_document("voice")
+                    .unwrap(),
+                &ordinary_voice
+            );
+            assert_eq!(
+                serde_json::to_value(Channel::from(channel)).unwrap()["voice"],
+                json!({ "max_users": 8 })
+            );
+        }
     }
 
     #[test]
-    fn omitted_voice_mode_preserves_ordinary_voice() {
-        let legacy_json = json!({ "max_users": 8 });
-        let api_voice: VoiceInformation = serde_json::from_value(legacy_json.clone()).unwrap();
-        assert_eq!(api_voice.mode, None);
+    fn voice_create_and_edit_payloads_ignore_legacy_rr_mode() {
+        let voice = json!({ "max_users": 8, "mode": "arma3_rr" });
+        let create: DataCreateServerChannel = serde_json::from_value(json!({
+            "type": "Voice",
+            "name": "Voice",
+            "voice": voice,
+        }))
+        .unwrap();
+        let edit: DataEditChannel = serde_json::from_value(json!({ "voice": voice })).unwrap();
 
-        let legacy_doc = doc! { "max_users": 8 };
-        let stored = bson::from_document::<crate::VoiceInformation>(legacy_doc).unwrap();
-        assert_eq!(stored.mode, None);
-        assert!(bson::to_document(&stored).unwrap().get("mode").is_none());
-        assert_eq!(crate::VoiceInformation::from(api_voice), stored);
-        assert_eq!(
-            serde_json::to_value(VoiceInformation::from(stored)).unwrap(),
-            legacy_json
-        );
+        for voice in [create.voice.unwrap(), edit.voice.unwrap()] {
+            let stored = bson::to_document(&crate::VoiceInformation::from(voice)).unwrap();
+            assert_eq!(stored, doc! { "max_users": 8_i64 });
+        }
     }
 }
 

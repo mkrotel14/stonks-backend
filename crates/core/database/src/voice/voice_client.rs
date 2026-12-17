@@ -1,5 +1,5 @@
 use crate::{
-    models::{Channel, User, VoiceMode},
+    models::{Channel, User},
     voice::RoomMetadata,
     Database,
 };
@@ -64,14 +64,6 @@ impl VoiceClient {
             .ok_or_else(|| create_error!(UnknownNode))
     }
 
-    /// Reject channels that require a separate admission flow before changing call state.
-    pub fn check_standard_admission(channel: &Channel) -> Result<()> {
-        if channel.voice().and_then(|voice| voice.mode) == Some(VoiceMode::Arma3Rr) {
-            return Err(create_error!(CannotJoinCall));
-        }
-        Ok(())
-    }
-
     pub async fn create_token(
         &self,
         node: &str,
@@ -80,7 +72,6 @@ impl VoiceClient {
         permissions: PermissionValue,
         channel: &Channel,
     ) -> Result<String> {
-        Self::check_standard_admission(channel)?;
         let room = self.get_node(node)?;
 
         let limits = user.limits().await;
@@ -180,30 +171,5 @@ impl VoiceClient {
             .list_participants(channel_id)
             .await
             .to_internal_error()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use revolt_result::ErrorType;
-    use serde_json::json;
-
-    #[test]
-    fn standard_admission_rejects_only_explicit_arma3_rr_mode() {
-        let mut data = json!({
-            "channel_type": "TextChannel",
-            "_id": "channel",
-            "server": "server",
-            "name": "Arma 3 Voice Channel",
-            "voice": {}
-        });
-        let ordinary = serde_json::from_value(data.clone()).unwrap();
-        assert!(VoiceClient::check_standard_admission(&ordinary).is_ok());
-
-        data["voice"]["mode"] = json!("arma3_rr");
-        let arma3_rr = serde_json::from_value(data).unwrap();
-        let err = VoiceClient::check_standard_admission(&arma3_rr).unwrap_err();
-        assert!(matches!(err.error_type, ErrorType::CannotJoinCall));
     }
 }

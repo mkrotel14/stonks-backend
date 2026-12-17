@@ -6,9 +6,11 @@ required by the Stonks desktop client. Stonks backend `v4.0.3` merges stable Sto
 migration revision 55. Pin deployments by the Stonks image tag and OCI
 revision/digest, not by the Stoat version alone.
 
-This release persists channels with `voice.mode = "arma3_rr"` and rejects
-ordinary voice tokens and forced moves into them. It does not mount RR game
-admission or private signaling and does not enable playable RR voice.
+The original `v4.0.3` revision (`63490c4a`) persisted `voice.mode = "arma3_rr"`
+without enabling playable RR voice. With `v4.0.4`, existing records
+still load as ordinary voice channels, with their voice settings and normal
+permissions intact. The obsolete field is ignored on input and omitted from API
+responses and new voice settings. No data migration is required.
 
 ## Why this fork exists
 

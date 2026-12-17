@@ -151,7 +151,6 @@ pub async fn edit(
         let channel_permissions =
             calculate_channel_permissions(&mut query.clone().channel(&channel)).await;
         channel_permissions.throw_if_lacking_channel_permission(ChannelPermission::Connect)?;
-        VoiceClient::check_standard_admission(&channel)?;
 
         if get_user_voice_channel_in_server(&target_user.id, &server.id)
             .await?

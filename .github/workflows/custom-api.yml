@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE_TAG: v4.0.3
+  IMAGE_TAG: v4.0.4
   IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/stonks
 
 jobs:
